@@ -406,6 +406,16 @@ export default class PlaybackService extends SelfManagedSingleton {
     }
   }
 
+  /**
+   * Lets go of a title being deleted: ends every session playing it and
+   * deletes the scrubbing thumbnails of its files. Its indexed items go with
+   * the title's row.
+   */
+  public async forgetTitle(titleId: string): Promise<void> {
+    await this.endForTitle(titleId);
+    for (const itemId of MediaItem.idsForTitle(titleId)) await Trickplay.remove(itemId);
+  }
+
   // ---------- Lifecycle ---------- //
 
   private async turnOn(): Promise<void> {

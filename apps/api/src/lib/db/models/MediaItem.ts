@@ -169,6 +169,14 @@ export class MediaItem extends Model {
     return rows.map((row) => ({ item: new MediaItem(row), tmdbId: row.tmdb_id, mediaType: row.media_type }));
   }
 
+  /** The ids of every indexed file of a title, as for clearing their thumbnails. */
+  public static idsForTitle(titleId: string): string[] {
+    return this.db
+      .query<{ id: string }, { titleId: string }>("SELECT id FROM media_items WHERE title_id = $titleId")
+      .all({ titleId })
+      .map((row) => row.id);
+  }
+
   /** The path and stamp of every indexed file, for reconciling against the disk. */
   public static stamps(): Array<{ id: string; path: string; size: number; mtime: number }> {
     return this.db.query<{ id: string; path: string; size: number; mtime: number }, []>("SELECT id, path, size, mtime FROM media_items").all();

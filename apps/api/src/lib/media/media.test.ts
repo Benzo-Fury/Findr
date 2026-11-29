@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { NamingSettingsSchema } from "@findr/types/settings";
 import { AttemptFailure, CancelledError } from "../pipeline/errors";
 import { FullLibraryDisk } from "../../test/FullLibraryDisk";
@@ -185,6 +185,101 @@ describe("LibrarySaver", () => {
       items: [{ source: await source("a.mkv"), episodes: [] }],
     });
     await expect(attempt).rejects.toThrow("movies library directory is not configured");
+  });
+});
+
+// ---------- LibrarySaver removal ---------- //
+
+describe("LibrarySaver.remove", () => {
+  /** Saves a season of two episodes and returns their paths. */
+  async function season(): Promise<string[]> {
+    return saver().save({
+      mediaType: "tv",
+      naming: { title: "Severance", year: "2022" },
+      season: 1,
+      items: [
+        { source: await source("a.mkv"), episodes: [1] },
+        { source: await source("b.mkv"), episodes: [2] },
+      ],
+    });
+  }
+
+  test("deletes the files and the folders they leave empty, but never the library root", async () => {
+    const files = await season();
+    const report = await saver().remove(files);
+
+    expect(report).toEqual({ removed: files, missing: [], skipped: [], failed: [] });
+    expect(await readdir(join(root, "tv"))).toEqual([]);
+  });
+
+  test("keeps a folder that still holds something else, and its parents", async () => {
+    const files = await season();
+    const show = join(root, "tv", "Severance (2022)");
+    await writeFile(join(show, "poster.jpg"), "artwork");
+
+    await saver().remove(files);
+    expect(await readdir(show)).toEqual(["poster.jpg"]);
+  });
+
+  test("keeps the season folder while another episode is still in it", async () => {
+    const [first, second] = await season();
+    await saver().remove([first ?? ""]);
+    expect(await readdir(join(root, "tv", "Severance (2022)", "Season 01"))).toEqual([basename(second ?? "")]);
+  });
+
+  test("reports files already gone and still clears their empty folders", async () => {
+    const files = await season();
+    await rm(files[0] ?? "");
+    const report = await saver().remove(files);
+
+    expect(report.missing).toEqual([files[0]]);
+    expect(report.removed).toEqual([files[1]]);
+    expect(await readdir(join(root, "tv"))).toEqual([]);
+  });
+
+  test("leaves alone anything that is not a Matroska file Findr could have saved", async () => {
+    const folder = join(root, "movies", "Folder.mkv");
+    await mkdir(folder, { recursive: true });
+    const notes = join(root, "movies", "notes.txt");
+    await writeFile(notes, "keep me");
+    const target = join(root, "movies", "real.mkv");
+    await writeFile(target, "video");
+    const link = join(root, "movies", "link.mkv");
+    await symlink(target, link);
+
+    const report = await saver().remove([folder, notes, link, "relative/file.mkv"]);
+    expect(report.removed).toEqual([]);
+    expect(report.skipped.sort()).toEqual([folder, notes, link, "relative/file.mkv"].sort());
+    expect((await readdir(join(root, "movies"))).sort()).toEqual(["Folder.mkv", "link.mkv", "notes.txt", "real.mkv"]);
+  });
+
+  test("deletes a file saved under a library root that has since moved, keeping its folder", async () => {
+    const elsewhere = join(root, "old-library", "Movie (2020)");
+    await mkdir(elsewhere, { recursive: true });
+    const file = join(elsewhere, "Movie (2020).mkv");
+    await writeFile(file, "video");
+
+    const report = await saver().remove([file]);
+    expect(report.removed).toEqual([file]);
+    expect(await readdir(elsewhere)).toEqual([]);
+  });
+
+  test("reports a file it cannot delete without stopping at it", async () => {
+    if (process.getuid?.() === 0) return; // root ignores folder permissions
+    const [first, second] = await season();
+    const show = join(root, "movies", "Locked (2020)");
+    await mkdir(show, { recursive: true });
+    const locked = join(show, "Locked (2020).mkv");
+    await writeFile(locked, "video");
+    await chmod(show, 0o555);
+    try {
+      const report = await saver().remove([locked, first ?? "", second ?? ""]);
+      expect(report.failed.map((entry) => entry.path)).toEqual([locked]);
+      expect(report.removed).toEqual([first, second]);
+      expect(await readdir(show)).toEqual(["Locked (2020).mkv"]);
+    } finally {
+      await chmod(show, 0o755);
+    }
   });
 });
 

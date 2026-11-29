@@ -87,6 +87,8 @@ function TitleBody({ titleRef, onOpenTitle, onClose }: TitleBodyProps) {
   const [details, setDetails] = React.useState<TitleDetails | null>(null)
   const [failed, setFailed] = React.useState(false)
   const [season, setSeason] = React.useState<number | null>(null)
+  const [confirmingRemove, setConfirmingRemove] = React.useState(false)
+  const [removing, setRemoving] = React.useState(false)
 
   React.useEffect(() => {
     const controller = new AbortController()
@@ -122,20 +124,26 @@ function TitleBody({ titleRef, onOpenTitle, onClose }: TitleBodyProps) {
     }
   }
 
-  /** Forgets the title and its history; library files stay. */
+  // Every library file the title's downloads saved, which deleting it removes from storage
+  const savedFiles = entry ? new Set(entry.title.downloads.flatMap((download) => download.result?.files ?? [])).size : 0
+
+  /** Deletes the title, its history and its library files. */
   async function remove(target: LibraryEntry) {
+    setRemoving(true)
     try {
       await deleteTitle(target.title.id)
       refresh()
-      toast({ title: `Removed ${title || "title"}`, description: "Files in your library were kept." })
+      toast({ title: `Deleted ${title || "title"}`, description: savedFiles > 0 ? "Its files were deleted from storage." : undefined })
       onClose()
     } catch (error) {
-      toast({ title: "Could not remove the title", description: error instanceof Error ? error.message : undefined, tone: "bad" })
+      setRemoving(false)
+      setConfirmingRemove(false)
+      toast({ title: "Could not delete the title", description: error instanceof Error ? error.message : undefined, tone: "bad" })
     }
   }
 
   return (
-    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={FADE}>
+    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={FADE} className="relative">
       <Backdrop path={details?.backdropPath ?? entry?.card?.backdropPath ?? null} loading={!details && !failed}>
         <div className="absolute right-3 top-3 flex items-center gap-2 md:right-4 md:top-4">
           {entry && (
@@ -150,14 +158,42 @@ function TitleBody({ titleRef, onOpenTitle, onClose }: TitleBodyProps) {
                 </button>
               }
             >
-              <MenuItem icon={TrashIcon} tone="danger" onClick={() => remove(entry)}>
-                Remove from library
+              <MenuItem icon={TrashIcon} tone="danger" onClick={() => setConfirmingRemove(true)}>
+                Delete from library
               </MenuItem>
             </Menu>
           )}
           <SheetClose tone="overlay" />
         </div>
       </Backdrop>
+      <AnimatePresence>
+        {entry && confirmingRemove && (
+          <motion.div
+            role="alertdialog"
+            aria-label={`Delete ${title || "this title"}`}
+            initial={{ opacity: 0, y: -6, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -4, scale: 0.98 }}
+            transition={SPRING_SNAP}
+            className="absolute right-3 top-16 z-20 w-[min(22rem,calc(100%-1.5rem))] origin-top-right rounded-panel bg-surface p-4 shadow-float ring-1 ring-line md:right-4 md:top-[4.25rem]"
+          >
+            <p className="text-sm font-semibold text-ink">Delete {title || "this title"}?</p>
+            <p className="mt-1 text-[0.875rem] leading-relaxed text-ink-2">
+              {savedFiles === 0
+                ? "Its downloads and history are removed from Findr."
+                : `${savedFiles === 1 ? "Its file is" : `All ${savedFiles} of its files are`} deleted from storage, along with its downloads and history. This can't be undone.`}
+            </p>
+            <div className="mt-3 flex justify-end gap-1">
+              <Button variant="ghost" size="sm" disabled={removing} onClick={() => setConfirmingRemove(false)}>
+                Keep
+              </Button>
+              <Button variant="danger" size="sm" icon={TrashIcon} loading={removing} onClick={() => remove(entry)}>
+                Delete for good
+              </Button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <div className="relative px-5 pb-10 md:px-8">
         {/* Poster and title, the poster overlapping the backdrop */}

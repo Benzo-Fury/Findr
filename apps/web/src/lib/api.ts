@@ -47,6 +47,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   tmdb_unavailable: "TMDB is unreachable right now. Try again shortly.",
   unknown_source: "That list does not exist.",
   not_found: "That item no longer exists.",
+  library_delete_failed: "Some of its files could not be deleted from storage, so the title was kept. Check the folder's permissions and try again.",
   unauthorized: "Your session expired. Sign in again.",
   forbidden: "Only admins can do that.",
   rate_limited: "Too many requests. Wait a moment and try again.",

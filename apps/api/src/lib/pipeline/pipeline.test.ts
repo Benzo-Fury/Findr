@@ -6,7 +6,7 @@
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as fsp from "node:fs/promises";
-import { copyFile, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { migrateAuth } from "../auth/client";
@@ -25,6 +25,7 @@ import { ReleaseParser } from "../releases/ReleaseParser";
 import { DiskSpace, type Volume, type VolumeProbe } from "./DiskSpace";
 import { DiskFullError, FatalDownloadError, SuspendedError } from "./errors";
 import SeasonFollower from "./SeasonFollower";
+import { LibraryRemovalError, TitleRemover } from "./TitleRemover";
 import VpnGuard from "../vpn/VpnGuard";
 import { FullLibraryDisk } from "../../test/FullLibraryDisk";
 
@@ -907,5 +908,94 @@ describe.skipIf(!hasTools)("download pipeline", () => {
     expect(Download.find(download.id)?.status).toBe("cancelled");
     expect(await readdir(join(root, "downloads"))).toEqual([]);
     await restore();
+  });
+});
+
+// ---------- Title deletion ---------- //
+
+describe("title deletion", () => {
+  /** A finished download of a title with library files written for it. */
+  async function savedTitle(tmdbId: number, mediaType: "movie" | "tv", files: string[]): Promise<{ title: Title; download: Download }> {
+    const title = Title.findOrCreate(tmdbId, mediaType);
+    const download = Download.create(title, mediaType === "tv" ? 1 : null, null);
+    for (const file of files) {
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, "video");
+    }
+    download.recordSavedFiles(files);
+    download.finish("completed", "Saved to the library");
+    return { title, download };
+  }
+
+  test.skipIf(!hasTools)("deletes a downloaded season's files and folders along with the title", async () => {
+    const download = await runDownload(new FakeDownloader(), 100, "tv", 1);
+    const title = Title.find(download.titleId);
+    if (!title) throw new Error("title missing");
+    expect(download.savedFiles).toHaveLength(2);
+
+    const report = await TitleRemover.remove(title);
+    expect(report.removed.sort()).toEqual([...download.savedFiles].sort());
+    expect(await readdir(join(root, "tv"))).toEqual([]);
+    expect(Title.find(title.id)).toBeNull();
+    expect(Download.find(download.id)).toBeNull();
+    expect(Attempt.forDownload(download.id)).toEqual([]);
+  });
+
+  test("deletes every download's files, cancels one still queued, and spares other titles", async () => {
+    const movie = join(root, "movies", "The Matrix (1999)", "The Matrix (1999).mkv");
+    const { title, download } = await savedTitle(603, "movie", [movie]);
+    const queued = Download.create(title, null, null);
+
+    const keep = join(root, "movies", "Other (2001)", "Other (2001).mkv");
+    const other = await savedTitle(604, "movie", [keep]);
+
+    await TitleRemover.remove(title);
+    expect(await Bun.file(movie).exists()).toBe(false);
+    expect(await readdir(join(root, "movies"))).toEqual(["Other (2001)"]);
+    expect(Download.find(download.id)).toBeNull();
+    expect(Download.find(queued.id)).toBeNull();
+    expect(Title.find(other.title.id)).not.toBeNull();
+    expect(await Bun.file(keep).text()).toBe("video");
+  });
+
+  test("keeps a file another title saved at the same path", async () => {
+    const shared = join(root, "movies", "Twin (2010)", "Twin (2010).mkv");
+    const { title } = await savedTitle(700, "movie", [shared]);
+    await savedTitle(701, "movie", [shared]);
+
+    const report = await TitleRemover.remove(title);
+    expect(report.removed).toEqual([]);
+    expect(await Bun.file(shared).exists()).toBe(true);
+    expect(Title.find(title.id)).toBeNull();
+  });
+
+  test("a title whose files were already deleted by hand is still deleted", async () => {
+    const gone = join(root, "movies", "Gone (2015)", "Gone (2015).mkv");
+    const { title } = await savedTitle(702, "movie", [gone]);
+    await rm(dirname(gone), { recursive: true });
+
+    const report = await TitleRemover.remove(title);
+    expect(report.missing).toEqual([gone]);
+    expect(Title.find(title.id)).toBeNull();
+  });
+
+  test("keeps the title when a file cannot be deleted, and finishes once it can", async () => {
+    if (process.getuid?.() === 0) return; // root ignores folder permissions
+    const season = join(root, "tv", "Show (2020)", "Season 01");
+    const files = [join(season, "Show - S01E01.mkv"), join(season, "Show - S01E02.mkv")];
+    const { title, download } = await savedTitle(100, "tv", files);
+    await chmod(season, 0o555);
+    try {
+      await expect(TitleRemover.remove(title)).rejects.toBeInstanceOf(LibraryRemovalError);
+      expect(Title.find(title.id)).not.toBeNull();
+      expect(Download.find(download.id)?.savedFiles).toEqual(files);
+      expect((await readdir(season)).sort()).toEqual(["Show - S01E01.mkv", "Show - S01E02.mkv"]);
+    } finally {
+      await chmod(season, 0o755);
+    }
+
+    await TitleRemover.remove(title);
+    expect(Title.find(title.id)).toBeNull();
+    expect(await readdir(join(root, "tv"))).toEqual([]);
   });
 });

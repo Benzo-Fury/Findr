@@ -17,11 +17,16 @@
  * and good. Each is reported through `onPlaced` as it lands, so the caller
  * can record it before the next one starts and the library never holds a
  * file that no download knows about.
+ *
+ * Removal is the reverse: `remove` deletes files the saver placed and then
+ * the folders they leave empty, up to the library root but never the root
+ * itself, so a title deleted from Findr is gone from storage too. Anything
+ * else in those folders, such as a media server's artwork, keeps its folder.
  */
 
-import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, rename, rm, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { createReadStream, createWriteStream, type Stats } from "node:fs";
+import { lstat, mkdir, rename, rm, rmdir, stat } from "node:fs/promises";
+import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { MediaType } from "@findr/types/media";
@@ -84,6 +89,18 @@ export interface SaveOptions {
   onStaging?: (temporary: string) => void;
 }
 
+/** What `remove` did with each file it was given. */
+export interface RemovalReport {
+  /** Files deleted from storage. */
+  removed: string[];
+  /** Files already gone, as when deleted or moved by hand. */
+  missing: string[];
+  /** Paths left alone because they are not library files Findr saves. */
+  skipped: string[];
+  /** Files that could not be deleted, with the reason. */
+  failed: Array<{ path: string; reason: string }>;
+}
+
 /** Ends the name of every temporary file the saver stages in the library. */
 export const STAGING_SUFFIX = ".findr-partial";
 
@@ -133,6 +150,89 @@ export class LibrarySaver {
       saved.push(target);
     }
     return saved;
+  }
+
+  // ---------- Removal ---------- //
+
+  /**
+   * Deletes library files the saver placed, then every folder that leaves
+   * empty, stopping below the movies or series root. Only absolute paths to
+   * Matroska files are touched, and only regular files: a path that names a
+   * folder, a link or anything else is skipped. A file that cannot be deleted
+   * is reported rather than thrown, so one stubborn file never strands the
+   * rest.
+   */
+  public async remove(files: string[]): Promise<RemovalReport> {
+    const report: RemovalReport = { removed: [], missing: [], skipped: [], failed: [] };
+
+    for (const file of new Set(files)) {
+      // Touch only what the saver could have written
+      if (!isAbsolute(file) || extname(file) !== EXTENSION) {
+        report.skipped.push(file);
+        continue;
+      }
+      const path = resolve(file);
+
+      // A regular file is deleted; a missing one needs nothing; anything else is left alone
+      let entry: Stats;
+      try {
+        entry = await lstat(path);
+      } catch (error) {
+        if (this.isMissing(error)) {
+          report.missing.push(path);
+          await this.pruneFolders(path);
+        } else {
+          report.failed.push({ path, reason: error instanceof Error ? error.message : String(error) });
+        }
+        continue;
+      }
+      if (!entry.isFile()) {
+        report.skipped.push(path);
+        continue;
+      }
+      try {
+        await rm(path);
+        report.removed.push(path);
+      } catch (error) {
+        if (this.isMissing(error)) report.missing.push(path);
+        else report.failed.push({ path, reason: error instanceof Error ? error.message : String(error) });
+        continue;
+      }
+      await this.pruneFolders(path);
+    }
+    return report;
+  }
+
+  /**
+   * Removes the folders above a deleted file while each is empty, stopping
+   * below the library root it sits in. A file outside both roots, as when
+   * they have moved since it was saved, keeps its folders.
+   */
+  private async pruneFolders(file: string): Promise<void> {
+    const root = [this.paths.movies, this.paths.series]
+      .filter((candidate) => candidate && isAbsolute(candidate))
+      .map((candidate) => resolve(candidate))
+      .find((candidate) => this.isInside(file, candidate));
+    if (!root) return;
+
+    // rmdir only ever removes an empty folder, so the first one with anything left stops the climb
+    for (let folder = dirname(file); folder !== root && this.isInside(folder, root); folder = dirname(folder)) {
+      try {
+        await rmdir(folder);
+      } catch (error) {
+        if (!this.isMissing(error)) return;
+      }
+    }
+  }
+
+  /** Whether `path` lies strictly below `root`. */
+  private isInside(path: string, root: string): boolean {
+    const offset = relative(root, path);
+    return offset !== "" && !offset.startsWith("..") && !isAbsolute(offset);
+  }
+
+  private isMissing(error: unknown): boolean {
+    return error instanceof Error && "code" in error && error.code === "ENOENT";
   }
 
   // ---------- Paths ---------- //
