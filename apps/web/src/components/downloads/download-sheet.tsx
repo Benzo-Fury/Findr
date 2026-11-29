@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from "motion/react"
 import { ArrowRightIcon, ArrowsClockwiseIcon, CalendarDotsIcon, ProhibitIcon, TrashIcon } from "@phosphor-icons/react"
 import type { AttemptRecord, CandidateRecord, DownloadDetail, EpisodeRecord } from "@findr/types/downloads"
 import { cancelDownload, deleteDownload, fetchDownload, retryDownload } from "@/lib/api"
-import { ATTEMPT_OUTCOME, ATTEMPT_PHASE, DOWNLOAD_STATUS, EPISODE_STATUS, TONE_FILL, isActive } from "@/lib/download-status"
+import { ATTEMPT_OUTCOME, ATTEMPT_PHASE, DOWNLOAD_STATUS, EPISODE_STATUS, TONE_FILL, isActive, waitingToAir } from "@/lib/download-status"
 import { episodeCode, formatPercent, formatRelativeTime } from "@/lib/format"
 import { usePolling } from "@/lib/hooks"
 import { useLibrary } from "@/lib/library"
@@ -74,6 +74,8 @@ function Body({ downloadId, onClose, onOpenTitle }: BodyProps) {
 
   React.useEffect(load, [load])
   const running = detail ? isActive(detail.status) : false
+  // Only the season Findr follows offers a check; an older download of it would save into the same folder
+  const checkable = detail ? detail.following && (detail.status === "completed" || waitingToAir(detail)) : false
   usePolling(load, running, POLL_MS)
 
   const key = detail ? cardKey(detail.mediaType, detail.tmdbId) : ""
@@ -172,12 +174,12 @@ function Body({ downloadId, onClose, onOpenTitle }: BodyProps) {
             Cancel
           </Button>
         )}
-        {!running && detail.status === "completed" && detail.mediaType === "tv" && (
+        {!running && checkable && (
           <Button variant="outline" icon={ArrowsClockwiseIcon} loading={busy === "retry" && !tryingId} disabled={busy !== null} onClick={() => run("retry", () => retryDownload(downloadId), "Checking for new episodes")}>
             Check for new episodes
           </Button>
         )}
-        {!running && detail.status !== "completed" && (
+        {!running && detail.status !== "completed" && !checkable && (
           <Button variant="signal" icon={ArrowsClockwiseIcon} loading={busy === "retry" && !tryingId} disabled={busy !== null} onClick={() => run("retry", () => retryDownload(downloadId), "Retrying")}>
             Retry
           </Button>
