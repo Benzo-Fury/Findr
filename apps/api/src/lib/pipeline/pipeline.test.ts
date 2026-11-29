@@ -383,6 +383,21 @@ describe.skipIf(!hasTools)("download pipeline", () => {
         [3, "pending"],
         [4, "completed"],
       ]);
+
+      // With every aired episode saved, a check that cannot reach TMDB leaves the season completed
+      Episode.forDownload(download.id).find((episode) => episode.episodeNumber === 3)?.setStatus("completed");
+      globalThis.fetch = Object.assign(
+        async (input: string | URL | Request) => {
+          if (new URL(input instanceof Request ? input.url : input).pathname === "/3/tv/100") throw new TypeError("ECONNREFUSED");
+          return mocked(input);
+        },
+        { preconnect: realFetch.preconnect },
+      );
+      queue.retry(download.id);
+      await queue.idle();
+      const unchecked = Download.find(download.id);
+      expect(unchecked?.status).toBe("completed");
+      expect(unchecked?.toSummary().statusMessage).toStartWith("Saved all 4 aired episode(s); could not check for new ones:");
     } finally {
       listed.air_date = "2999-01-01";
     }

@@ -420,11 +420,19 @@ export class DownloadRunner {
     }
 
     // A season keeps what it already saved, so a check for new episodes that
-    // meets a broken environment leaves it partial rather than failed
-    const tally = this.tally(Episode.forDownload(this.download.id));
+    // meets a broken environment leaves it partial rather than failed, or
+    // completed when every episode that has aired is still saved
+    const episodes = Episode.forDownload(this.download.id);
+    const tally = this.tally(episodes);
     const saved = tally.completed.length;
-    if (saved > 0) this.download.finish("partial", `Saved ${saved} episode(s), then stopped: ${message}`, tally);
-    else this.download.finish("failed", message, tally);
+    const allSaved = episodes.every((episode) => episode.status === "completed" || episode.status === "unaired");
+    if (saved > 0 && allSaved) {
+      this.download.finish("completed", `Saved all ${saved} aired episode(s); could not check for new ones: ${message}`, tally);
+    } else if (saved > 0) {
+      this.download.finish("partial", `Saved ${saved} episode(s), then stopped: ${message}`, tally);
+    } else {
+      this.download.finish("failed", message, tally);
+    }
   }
 
   /** Episode numbers grouped by outcome, for the download's result. */
