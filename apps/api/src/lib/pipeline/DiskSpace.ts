@@ -5,9 +5,12 @@
  * An attempt peaks at about twice its release on the downloads disk: the
  * torrent payload and the sterilized copy sit side by side until the save.
  * When the library is on another disk, the save copies the files there as
- * well, so that disk needs one more release's worth. `reserve` checks both
- * before the first payload byte is requested, keeping a margin free for
- * everything else on the machine.
+ * well, so that disk needs one more release's worth. So does the downloads
+ * disk itself when the library is on it but behind another mount, such as
+ * separate container bind mounts of one disk: a rename cannot cross mounts,
+ * so the save copies there too. `reserve` checks both before the first
+ * payload byte is requested, keeping a margin free for everything else on
+ * the machine.
  *
  * Attempts run side by side, so each reservation stands until its attempt
  * ends, and later checks subtract what earlier ones still have to write. On
@@ -21,7 +24,7 @@
  * stops the download without blaming the release.
  */
 
-import { readdir, stat, statfs } from "node:fs/promises";
+import { readdir, rename, stat, statfs } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { DiskFullError, OutOfSpaceError } from "./errors";
 
@@ -41,6 +44,12 @@ export interface VolumeProbe {
   volume(path: string): Promise<Volume | null>;
   /** Bytes actually allocated under `path`, counting sparse files by their blocks. Zero when missing. */
   allocated(path: string): Promise<number>;
+  /**
+   * Whether moving a file from the folder `from` to `to` (or its nearest
+   * existing parent) crosses a mount, so the save has to copy it. False when
+   * it cannot tell.
+   */
+  crossesMount(from: string, to: string): Promise<boolean>;
 }
 
 /** What one attempt is about to write. */
@@ -68,7 +77,7 @@ interface Claim {
   scratchBytes: number;
   /** What the workspace held when the claim was made. */
   scratchBaseline: number;
-  /** Library device, when the library is on another disk; null otherwise. */
+  /** Library device, when the save copies there (another disk, or another mount of this one); null when it renames. */
   libraryDevice: number | null;
   libraryBytes: number;
 }
@@ -98,6 +107,32 @@ export class StatfsProbe implements VolumeProbe {
       if (parent === current) return null;
       current = parent;
     }
+  }
+
+  /**
+   * Asks the kernel by renaming a name that exists in neither folder, so
+   * nothing is created or moved. Linux refuses with EXDEV when the folders
+   * are on different mounts before it looks for the file, and otherwise
+   * answers that the file is missing. Other systems may only ever say it is
+   * missing; there a different mount is a different device, which the
+   * device check already catches.
+   */
+  public async crossesMount(from: string, to: string): Promise<boolean> {
+    // The library folder may not exist yet; the save will create it on its nearest parent's mount
+    let target = resolve(to);
+    while (!(await stat(target).then((info) => info.isDirectory(), () => false))) {
+      const parent = dirname(target);
+      if (parent === target) return false;
+      target = parent;
+    }
+
+    const name = `.findr-probe-${Bun.randomUUIDv7()}`;
+    try {
+      await rename(join(from, name), join(target, name));
+    } catch (error) {
+      return error instanceof Error && "code" in error && error.code === "EXDEV";
+    }
+    return false;
   }
 
   public async allocated(path: string): Promise<number> {
@@ -164,14 +199,18 @@ export class DiskSpace {
     // A resumed transfer already holds part of its payload; the sterilized copy is always new
     const baseline = await this.probe.allocated(request.workspace);
     const scratchBytes = Math.max(0, 2 * request.bytes - baseline);
-    const separateLibrary = library !== null && scratch !== null && library.device !== scratch.device;
+
+    // The save copies rather than renames onto another disk, or across mounts of this one
+    const sameDisk = library !== null && scratch !== null && library.device === scratch.device;
+    const copies = library !== null && scratch !== null && (!sameDisk || (await this.probe.crossesMount(request.workspace, request.library)));
 
     // Each disk must hold this attempt, what other attempts still have to write, and the margin
     if (scratch) {
-      const shortfall = await this.shortfall(scratch, scratchBytes);
-      if (shortfall) throw this.refusal("downloads folder", request.downloads, scratchBytes, shortfall.available);
+      const needed = scratchBytes + (copies && sameDisk ? request.bytes : 0);
+      const shortfall = await this.shortfall(scratch, needed);
+      if (shortfall) throw this.refusal("downloads folder", request.downloads, needed, shortfall.available);
     }
-    if (separateLibrary && library) {
+    if (copies && !sameDisk && library) {
       const shortfall = await this.shortfall(library, request.bytes);
       if (shortfall) throw this.refusal("library", request.library, request.bytes, shortfall.available);
     }
@@ -182,7 +221,7 @@ export class DiskSpace {
       scratchDevice: scratch?.device ?? -1,
       scratchBytes,
       scratchBaseline: baseline,
-      libraryDevice: separateLibrary && library ? library.device : null,
+      libraryDevice: copies && library ? library.device : null,
       libraryBytes: request.bytes,
     };
     this.claims.add(claim);

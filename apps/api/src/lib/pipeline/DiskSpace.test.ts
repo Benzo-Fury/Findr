@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DiskSpace, StatfsProbe, type Volume, type VolumeProbe } from "./DiskSpace";
@@ -11,11 +11,17 @@ const MB = 1024 ** 2;
 /**
  * Disks of any size: each path prefix maps to a device and its free bytes,
  * and each workspace to the bytes it holds, which a test moves to mimic a
- * transfer under way.
+ * transfer under way. `crossing` puts the library behind another mount of
+ * the same disk, as separate container bind mounts do.
  */
 class FakeProbe implements VolumeProbe {
   public readonly disks = new Map<string, Volume>();
   public readonly held = new Map<string, number>();
+  public crossing = false;
+
+  public async crossesMount(): Promise<boolean> {
+    return this.crossing;
+  }
 
   public async volume(path: string): Promise<Volume | null> {
     const prefix = [...this.disks.keys()].filter((key) => path.startsWith(key)).sort((a, b) => b.length - a.length)[0];
@@ -65,6 +71,21 @@ describe("DiskSpace", () => {
     const { space } = twoDisks(9.5 * GB, 0);
     const reservation = await space.reserve(request(4 * GB, "a", "/scratch/library"));
     reservation.release();
+  });
+
+  test("a library on the downloads disk but behind another mount needs room for the copy as well", async () => {
+    // Payload, sterilized copy and the copy the save makes, all on one disk: 12 GB plus the margin
+    const { probe, space } = twoDisks(12.5 * GB, 0);
+    probe.crossing = true;
+    await expect(space.reserve(request(4 * GB, "a", "/scratch/library"))).rejects.toThrow(
+      "needs 13.0 GB free in the downloads folder (/scratch)",
+    );
+
+    // With room for it, the copy stays claimed against the disk for a second attempt
+    probe.disks.set("/scratch", { device: 1, freeBytes: 24 * GB });
+    const first = await space.reserve(request(4 * GB, "a", "/scratch/library"));
+    await expect(space.reserve(request(4 * GB, "b", "/scratch/library"))).rejects.toBeInstanceOf(OutOfSpaceError);
+    first.release();
   });
 
   test("counts what a paused transfer already left in its workspace", async () => {
@@ -173,5 +194,15 @@ describe("StatfsProbe", () => {
     expect(allocated).toBeGreaterThanOrEqual(4 * MB);
     expect(allocated).toBeLessThan(64 * MB);
     expect(await probe.allocated(join(root, "nothing-here"))).toBe(0);
+  });
+
+  test("sees folders on one mount as a rename apart, without creating anything", async () => {
+    const workspace = join(root, "scratch");
+    await mkdir(workspace, { recursive: true });
+    const library = join(root, "library");
+    await mkdir(library, { recursive: true });
+    expect(await probe.crossesMount(workspace, join(library, "Some Movie (2024)"))).toBe(false);
+    expect(await readdir(workspace)).toEqual([]);
+    expect(await readdir(library)).toEqual([]);
   });
 });
