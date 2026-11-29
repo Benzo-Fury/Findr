@@ -72,14 +72,7 @@ export function episodesToAir(download: DownloadSummary): number {
  * ended "failed" only because there was nothing to fetch yet.
  */
 export function waitingToAir(download: DownloadSummary): boolean {
-  const episodes = download.result?.episodes
-  return (
-    download.status === "failed" &&
-    download.following &&
-    episodes !== undefined &&
-    episodes.completed.length === 0 &&
-    episodes.failed.length === 0
-  )
+  return download.waitingToAir
 }
 
 /** How a download reads in the library: its status, unless its files are gone or the season is still airing. */

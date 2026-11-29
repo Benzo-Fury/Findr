@@ -100,6 +100,12 @@ export interface DownloadSummary {
    * airs. Only ever true for the latest finished download of a season.
    */
   following: boolean;
+  /**
+   * Whether this followed season was requested before any episode aired, so
+   * it ended failed only because there was nothing to fetch yet. True only
+   * while every one of its episodes is still to air.
+   */
+  waitingToAir: boolean;
 }
 
 export interface EpisodeRecord {

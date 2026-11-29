@@ -311,6 +311,7 @@ export class Download extends Model {
   // ---------- Serialisation ---------- //
 
   public toSummary(): DownloadSummary {
+    const following = this.isFollowing();
     return {
       id: this.id,
       titleId: this.titleId,
@@ -326,8 +327,19 @@ export class Download extends Model {
       updatedAt: this.updatedAtValue,
       activeAttempt: this.activeAttempt(),
       missingFiles: this.missingFiles(),
-      following: this.isFollowing(),
+      following,
+      waitingToAir: following && this.statusValue === "failed" && this.nothingAired(),
     };
+  }
+
+  /** Whether every episode of this season is still to air, so no run has had anything to fetch. */
+  private nothingAired(): boolean {
+    const row = Download.db
+      .query<{ aired: number }, { id: string }>(
+        "SELECT COUNT(*) AS aired FROM episodes WHERE download_id = $id AND status != 'unaired'",
+      )
+      .get({ id: this.id });
+    return (row?.aired ?? 0) === 0;
   }
 
   /**

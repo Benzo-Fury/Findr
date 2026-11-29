@@ -176,6 +176,18 @@ describe("Download", () => {
     aired.finish("partial", "Saved 1 of 2", { completed: [1], failed: [2], unaired: [] });
     expect(Download.following(new Date(0)).map((download) => download.id)).toEqual([aired.id]);
     expect(Download.following(new Date(Date.now() + 60_000))).toEqual([]);
+
+    // Requested before anything aired: waiting, until an episode has aired
+    const upcoming = Download.create(title, 3, null);
+    const [premiere] = Episode.ensure(upcoming.id, [
+      { number: 1, status: "unaired" },
+      { number: 2, status: "unaired" },
+    ]);
+    upcoming.finish("failed", "No episodes of season 3 have aired yet", { completed: [], failed: [], unaired: [1, 2] });
+    expect(Download.find(upcoming.id)?.toSummary().waitingToAir).toBe(true);
+    premiere?.setStatus("pending");
+    expect(Download.find(upcoming.id)?.toSummary().waitingToAir).toBe(false);
+    expect(Download.find(aired.id)?.toSummary().waitingToAir).toBe(false);
   });
 
   test("a new run re-queues and increments the run counter", () => {
