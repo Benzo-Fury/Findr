@@ -343,8 +343,11 @@ describe.skipIf(!hasTools)("download pipeline", () => {
       const queue = DownloadQueue.getInstance().useDownloader(new FakeDownloader(), space);
       expect(await follower.check(new Date("2020-02-05T12:00:00Z"))).toEqual([]);
 
-      // The day after: the season is retried and episode 4 is fetched alone, without the pack
-      expect(await follower.check(new Date("2020-02-06T12:00:00Z"))).toEqual([download.id]);
+      // The day after: it may only just have aired where it is made, so still not due
+      expect(await follower.check(new Date("2020-02-06T12:00:00Z"))).toEqual([]);
+
+      // Two days after: the season is retried and episode 4 is fetched alone, without the pack
+      expect(await follower.check(new Date("2020-02-07T12:00:00Z"))).toEqual([download.id]);
       await queue.idle();
 
       const followed = Download.find(download.id);
@@ -359,7 +362,7 @@ describe.skipIf(!hasTools)("download pipeline", () => {
       ]);
 
       // Nothing is left to air, and episode 3 failed too long ago to retry unasked
-      expect(await follower.check(new Date("2020-02-07T12:00:00Z"))).toEqual([]);
+      expect(await follower.check(new Date("2020-02-08T12:00:00Z"))).toEqual([]);
 
       // A run cut short by an unreachable indexer leaves no episode stuck
       // mid-flight, and the season keeps what it saved rather than failing

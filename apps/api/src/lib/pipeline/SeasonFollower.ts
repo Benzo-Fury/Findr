@@ -8,11 +8,15 @@
  * newly aired episodes pending and fetches only those, leaving what is
  * already saved alone.
  *
- * An episode is due the day after it airs, giving releases a day to appear.
- * One that aired but failed (usually because no release was out yet), or
- * that a run stopped by a broken environment never got to, is tried again on
- * each check for two weeks after it aired, then left for a manual retry. A season stops being followed once nothing is left to air or
- * retry, when it is cancelled, or when a later download of it replaces it.
+ * An episode is due two days after its air date. TMDB dates an episode by
+ * the day it airs where it is made, which can already be the next day in UTC,
+ * so the extra day keeps Findr from searching before the episode is out and
+ * gives releases time to appear. One that aired but failed (usually because
+ * no release was out yet), or that a run stopped by a broken environment
+ * never got to, is tried again on each check for two weeks after it aired,
+ * then left for a manual retry. A season stops being followed once nothing is
+ * left to air or retry, when it is cancelled, or when a later download of it
+ * replaces it.
  */
 
 import type { EpisodeStatus } from "@findr/types/downloads";
@@ -29,6 +33,9 @@ import DownloadQueue, { QueueError } from "./DownloadQueue";
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** How many days after its air date an episode is due. */
+const DUE_AFTER_DAYS = 2;
 
 /** How long after airing a failed episode keeps being retried automatically. */
 const FAILED_RETRY_DAYS = 14;
@@ -65,8 +72,8 @@ export default class SeasonFollower extends SelfManagedSingleton {
   }
 
   /**
-   * The numbers of the episodes due to be fetched: aired at least a day ago
-   * and either still waiting to air in Findr's eyes, not tracked at all (TMDB
+   * The numbers of the episodes due to be fetched: aired at least two days
+   * ago and either still waiting to air in Findr's eyes, not tracked at all (TMDB
    * listed it since), or failed or left pending within the retry window.
    */
   public static dueEpisodes(
@@ -76,13 +83,13 @@ export default class SeasonFollower extends SelfManagedSingleton {
   ): number[] {
     // Air dates are calendar days, compared as ISO strings
     const daysAgo = (days: number) => new Date(now.getTime() - days * DAY_MS).toISOString().slice(0, 10);
-    const yesterday = daysAgo(1);
+    const dueBy = daysAgo(DUE_AFTER_DAYS);
     const failedSince = daysAgo(FAILED_RETRY_DAYS);
     const statuses = new Map(tracked.map((episode) => [episode.episodeNumber, episode.status]));
 
     return listed
       .filter((episode) => {
-        if (episode.airDate === null || episode.airDate > yesterday) return false;
+        if (episode.airDate === null || episode.airDate > dueBy) return false;
         const status = statuses.get(episode.number);
         if (status === undefined || status === "unaired") return true;
         return (status === "failed" || status === "pending") && episode.airDate >= failedSince;

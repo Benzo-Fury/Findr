@@ -161,7 +161,7 @@ function Body({ downloadId, onClose, onOpenTitle }: BodyProps) {
       {detail.following && !running && (
         <p className="mt-1.5 flex items-center gap-2 text-[0.875rem] text-ink-2">
           <CalendarDotsIcon aria-hidden weight="bold" className="size-4 shrink-0 text-ink-3" />
-          Findr fetches each episode still to air the day after it airs.
+          Findr fetches each episode still to air two days after it airs.
         </p>
       )}
 

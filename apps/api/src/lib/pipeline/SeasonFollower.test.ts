@@ -5,7 +5,7 @@ import SeasonFollower from "./SeasonFollower";
 const NOW = new Date("2026-11-29T09:00:00Z");
 
 describe("SeasonFollower.dueEpisodes", () => {
-  test("an unaired episode is due from the day after it airs", () => {
+  test("an unaired episode is due two days after its air date", () => {
     const tracked = [
       { episodeNumber: 1, status: "completed" as const },
       { episodeNumber: 2, status: "unaired" as const },
@@ -14,8 +14,8 @@ describe("SeasonFollower.dueEpisodes", () => {
     ];
     const listed = [
       { number: 1, airDate: "2026-11-14" },
-      { number: 2, airDate: "2026-11-28" },
-      { number: 3, airDate: "2026-11-29" },
+      { number: 2, airDate: "2026-11-27" },
+      { number: 3, airDate: "2026-11-28" },
       { number: 4, airDate: null },
     ];
     expect(SeasonFollower.dueEpisodes(tracked, listed, NOW)).toEqual([2]);

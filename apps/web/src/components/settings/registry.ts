@@ -122,7 +122,7 @@ export const FIELDS: readonly FieldDef[] = [
   // Queue
   field({ section: "queue", key: "maxConcurrent", label: "Downloads at once", keywords: "parallel concurrent", control: { kind: "number", min: 1, max: 10, step: 1 } }),
   field({ section: "queue", key: "maxAttempts", label: "Attempts before giving up", help: "Per movie, season pack or episode.", keywords: "retries", control: { kind: "number", min: 1, max: 25, step: 1 } }),
-  field({ section: "queue", key: "followAiring", label: "Fetch new episodes as they air", help: "Seasons requested while still airing get each new episode the day after it airs. Checked every 6 hours.", keywords: "airing weekly follow monitor new episodes", control: { kind: "toggle" } }),
+  field({ section: "queue", key: "followAiring", label: "Fetch new episodes as they air", help: "Seasons requested while still airing get each new episode two days after it airs. Checked every 6 hours.", keywords: "airing weekly follow monitor new episodes", control: { kind: "toggle" } }),
 
   // Watchdog
   field({ section: "watchdog", key: "metadataTimeoutMinutes", label: "File list timeout", help: "How long a release may take to show its files.", keywords: "metadata magnet", control: { kind: "number", min: 1, step: 1, unit: "min" } }),

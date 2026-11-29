@@ -477,7 +477,7 @@ function AiringNote({ toAir, following, checking, onCheck }: AiringNoteProps) {
         <CalendarDotsIcon aria-hidden weight="bold" className="mt-0.5 size-4 shrink-0 text-ink-3" />
         <span>
           <span className="font-semibold text-ink">{toAir === 1 ? "1 episode" : `${toAir} episodes`} still to air.</span>{" "}
-          {following ? "Findr fetches each one the day after it airs." : "Check back once they have aired."}
+          {following ? "Findr fetches each one two days after it airs." : "Check back once they have aired."}
         </span>
       </p>
       {onCheck && (
