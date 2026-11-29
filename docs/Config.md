@@ -97,7 +97,7 @@ Absolute paths on the server. They must be set before the first download. In a c
 | `movies` | Library root for movies, e.g. your Jellyfin or Plex movies folder. |
 | `series` | Library root for shows. |
 
-Files are placed atomically: they are written under a hidden temporary name inside the destination folder and renamed into place, so the library never contains a half-written file - even across filesystems or if Findr is killed mid-copy.
+Files are placed atomically: they are written under a hidden temporary name inside the destination folder and renamed into place, so the library never contains a half-written file - even across filesystems or if Findr is killed mid-copy, in which case the hidden `.findr-partial` temporary it was writing is removed when Findr next starts. A season pack is saved one episode at a time, and each file is recorded on its download the moment it lands, so if saving stops part-way - the library disk fills up, the download is cancelled, Findr restarts - the episodes already saved stay in the library, are listed and playable, and a retry fetches only the rest.
 
 ### Naming - `naming`
 

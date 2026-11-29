@@ -11,6 +11,9 @@
  * the transfer instead of starting over. Removal waits until the files are saved,
  * since torrent teardown depends on the client and saving does not. The
  * library only ever receives complete files, via the saver's atomic placement.
+ * Cleanup never touches the library: files saved before a failure (a season
+ * pack whose disk filled up after a few episodes) stay, and each was handed
+ * to `onSaved` as it landed, so the download records them.
  *
  * A `Heartbeat` watches for an attempt that has hung outright — no torrent
  * poll returning, no remux progress, no bytes copied — and fails it as a bad
@@ -28,7 +31,7 @@ import { AttemptWorkspace } from "../downloader/AttemptWorkspace";
 import type { Downloader } from "../downloader/Downloader";
 import { FileInspector, type InspectionTarget } from "../downloader/FileInspector";
 import { TorrentSession } from "../downloader/TorrentSession";
-import { LibrarySaver, type TitleNaming } from "../media/LibrarySaver";
+import { LibrarySaver, type PlacedFile, type TitleNaming } from "../media/LibrarySaver";
 import { Sterilizer } from "../media/Sterilizer";
 import Prowlarr from "../prowlarr/Prowlarr";
 import { DiskSpace, type SpaceReservation } from "./DiskSpace";
@@ -47,6 +50,12 @@ export interface AttemptRequest {
   naming: TitleNaming;
   settings: Settings;
   signal: AbortSignal;
+  /**
+   * Called as each file lands in the library, before the next one is saved
+   * and before the attempt's cleanup, so the caller records it even when the
+   * attempt then fails, is cancelled or the process dies.
+   */
+  onSaved: (file: PlacedFile) => void;
 }
 
 /** What a successful attempt put in the library. */
@@ -176,9 +185,10 @@ export class AttemptRunner {
       sterilized.push({ source: output, episodes: file.episodes });
     }
 
-    // Place the clean files in the library. The torrent is removed only
-    // afterwards, in `run`, so a slow client teardown never holds up a
-    // finished file
+    // Place the clean files in the library, handing each to the caller as it
+    // lands so a failure part-way leaves none of them unrecorded. The torrent
+    // is removed only afterwards, in `run`, so a slow client teardown never
+    // holds up a finished file
     throwIfCancelled(signal);
     heartbeat.enter("saving");
     attempt.setPhase("saving");
@@ -191,8 +201,14 @@ export class AttemptRunner {
           heartbeat.beat();
           reportProgress(progress);
         },
+        onPlaced: request.onSaved,
+        onStaging: (temporary) => attempt.setStaging(temporary),
       },
     );
+
+    // Everything is in the library; only cleanup is left, so a restart from
+    // here on counts the attempt as a success rather than trying again
+    attempt.setPhase("done", 1);
 
     return {
       files,

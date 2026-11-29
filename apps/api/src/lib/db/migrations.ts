@@ -226,4 +226,11 @@ export const migrations: Migration[] = [
       "CREATE INDEX play_log_started_idx ON play_log (started_at)",
     ],
   },
+  {
+    name: "attempt staging file",
+    statements: [
+      // The temporary file an attempt last staged in the library, so recovery can remove one a crash left behind
+      "ALTER TABLE attempts ADD COLUMN staging TEXT",
+    ],
+  },
 ];

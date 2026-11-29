@@ -4,10 +4,11 @@
  * Matroska fixture, and sterilizing runs the real ffmpeg.
  */
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as fsp from "node:fs/promises";
 import { copyFile, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { migrateAuth } from "../auth/client";
 import { database } from "../db/client";
 import { Attempt } from "../db/models/Attempt";
@@ -25,6 +26,7 @@ import { DiskSpace, type Volume, type VolumeProbe } from "./DiskSpace";
 import { DiskFullError, FatalDownloadError, SuspendedError } from "./errors";
 import SeasonFollower from "./SeasonFollower";
 import VpnGuard from "../vpn/VpnGuard";
+import { FullLibraryDisk } from "../../test/FullLibraryDisk";
 
 const hasTools = Bun.which("ffmpeg") !== null && Bun.which("ffprobe") !== null;
 const GB = 1024 ** 3;
@@ -45,6 +47,13 @@ const TORRENTS: Record<string, Array<[string, number]>> = {
   "show-e01": [["Show.S01E01.1080p.mkv", GB]],
   "show-e02": [["Show.S01E02.1080p.mkv", GB]],
   "show-e04": [["Show.S01E04.1080p.mkv", GB]],
+  "pack-full": [
+    ["Pack.Show.S01/Pack.Show.S01E01.mkv", GB],
+    ["Pack.Show.S01/Pack.Show.S01E02.mkv", GB],
+    ["Pack.Show.S01/Pack.Show.S01E03.mkv", GB],
+  ],
+  "pack-e02": [["Pack.Show.S01E02.1080p.mkv", GB]],
+  "pack-e03": [["Pack.Show.S01E03.1080p.mkv", GB]],
 };
 
 /** A Prowlarr release pointing at one of the fake torrents. */
@@ -72,9 +81,15 @@ const SEARCHES: Record<string, unknown[]> = {
   "{TvdbId:555} {Season:1} {Episode:1}": [release("Show.S01E01.1080p.WEB-DL.x265-GRP", "show-e01", 1)],
   "{TvdbId:555} {Season:1} {Episode:2}": [release("Show.S01E02.1080p.WEB-DL.x265-GRP", "show-e02", 1)],
   "{TvdbId:555} {Season:1} {Episode:4}": [release("Show.S01E04.1080p.WEB-DL.x265-GRP", "show-e04", 1)],
+  "{TvdbId:556} {Season:1}": [release("Pack.Show.S01.1080p.WEB-DL.x265-GRP", "pack-full", 3)],
+  "{TvdbId:556} {Season:1} {Episode:2}": [release("Pack.Show.S01E02.1080p.WEB-DL.x265-GRP", "pack-e02", 1)],
+  "{TvdbId:556} {Season:1} {Episode:3}": [release("Pack.Show.S01E03.1080p.WEB-DL.x265-GRP", "pack-e03", 1)],
 };
 
-/** TMDB responses by path. Episode 3 has aired but no release exists; episode 4 is unaired. */
+/**
+ * TMDB responses by path. Show's episode 3 has aired but has no release, and
+ * its episode 4 is unaired; Pack Show has a complete season pack.
+ */
 const TMDB_PATHS: Record<string, unknown> = {
   "/3/movie/603": { title: "The Matrix", release_date: "1999-03-31", overview: "A hacker.", external_ids: { imdb_id: "tt0133093" } },
   "/3/tv/100": { name: "Show", first_air_date: "2020-01-01", overview: "A show.", external_ids: { imdb_id: "tt100", tvdb_id: 555 } },
@@ -84,6 +99,14 @@ const TMDB_PATHS: Record<string, unknown> = {
       { episode_number: 2, air_date: "2020-01-08" },
       { episode_number: 3, air_date: "2020-01-15" },
       { episode_number: 4, air_date: "2999-01-01" },
+    ],
+  },
+  "/3/tv/200": { name: "Pack Show", first_air_date: "2021-01-01", overview: "Another show.", external_ids: { imdb_id: "tt200", tvdb_id: 556 } },
+  "/3/tv/200/season/1": {
+    episodes: [
+      { episode_number: 1, air_date: "2021-01-01" },
+      { episode_number: 2, air_date: "2021-01-08" },
+      { episode_number: 3, air_date: "2021-01-15" },
     ],
   },
 };
@@ -114,12 +137,15 @@ function mockNetwork(): void {
  * `disconnect()`, polling a torrent throws as the real client does, until the
  * next add starts a fresh client. A hanging transfer leaves a partial file,
  * and `resumedFrom` records every add that found files already in its directory.
+ * `onRemove` runs as a torrent is removed, the first step of an attempt's
+ * cleanup, which waits for it.
  */
 class FakeDownloader implements Downloader {
   public hang = false;
   public freeze = false;
   public unavailable = false;
   public suspended: string | null = null;
+  public onRemove: (() => void | Promise<void>) | null = null;
   /** Thrown by `start`, as when writing the payload fails. */
   public writeError: Error | null = null;
   /** Handles whose files were requested. */
@@ -176,6 +202,7 @@ class FakeDownloader implements Downloader {
   public async stop(): Promise<void> {}
 
   public async remove(handle: string): Promise<void> {
+    await this.onRemove?.();
     this.live.delete(handle);
   }
 
@@ -203,6 +230,10 @@ class FakeDisk implements VolumeProbe {
 
   public async allocated(): Promise<number> {
     return 0;
+  }
+
+  public async crossesMount(): Promise<boolean> {
+    return false;
   }
 }
 
@@ -486,6 +517,153 @@ describe.skipIf(!hasTools)("download pipeline", () => {
     expect(candidateStatuses(download.id)["The.Matrix.1999.1080p.WEBRip.x264-GRP"]).toBe("pending");
   });
 
+  test("a library disk filling up part-way through a season pack keeps and records the episodes saved, and a retry fetches only the rest", async () => {
+    // The library is its own disk, as with separate container mounts, with room for one more file
+    const season = join(root, "tv", "Pack Show (2021)", "Season 01");
+    const full = new FullLibraryDisk(join(root, "tv"), 1).install();
+    let download: Download;
+    try {
+      download = await runDownload(new FakeDownloader(), 200, "tv", 1);
+    } finally {
+      full.restore();
+    }
+
+    // The download stops on the full disk, blaming no release, but E01 is in the library and on record
+    expect(download.status).toBe("partial");
+    expect(download.toSummary().statusMessage).toBe(
+      `Saved 1 episode(s), then stopped: The library disk filled up while saving. Free some space in ${join(root, "tv")}, then retry.`,
+    );
+    expect(download.toSummary().result).toEqual({
+      files: [join(season, "Pack Show - S01E01.mkv")],
+      episodes: { completed: [1], failed: [], unaired: [] },
+    });
+    expect(Episode.forDownload(download.id).map((episode) => [episode.episodeNumber, episode.status])).toEqual([
+      [1, "completed"],
+      [2, "pending"],
+      [3, "pending"],
+    ]);
+    expect(candidateStatuses(download.id)).toEqual({ "Pack.Show.S01.1080p.WEB-DL.x265-GRP": "pending" });
+    expect(Attempt.forDownload(download.id).map((attempt) => attempt.toRecord().outcome)).toEqual(["interrupted"]);
+    expect(await readdir(season)).toEqual(["Pack Show - S01E01.mkv"]);
+    expect(await readdir(join(root, "downloads"))).toEqual([]);
+
+    // With room again, a retry leaves E01 alone and fetches the other two episode by episode
+    download.startNewRun();
+    await new DownloadRunner(download, new AttemptRunner(new FakeDownloader(), space), new AbortController().signal).run();
+    const retried = Download.find(download.id);
+    expect(retried?.status).toBe("completed");
+    expect(retried?.savedFiles).toEqual([
+      join(season, "Pack Show - S01E01.mkv"),
+      join(season, "Pack Show - S01E02.mkv"),
+      join(season, "Pack Show - S01E03.mkv"),
+    ]);
+    expect(candidateStatuses(download.id)).toEqual({
+      "Pack.Show.S01.1080p.WEB-DL.x265-GRP": "pending",
+      "Pack.Show.S01E02.1080p.WEB-DL.x265-GRP": "succeeded",
+      "Pack.Show.S01E03.1080p.WEB-DL.x265-GRP": "succeeded",
+    });
+  });
+
+  test("cancelling part-way through saving a season pack keeps the episodes already saved on record", async () => {
+    // Cancel the moment the first episode lands in the library
+    const controller = new AbortController();
+    const realRename = fsp.rename;
+    const rename = spyOn(fsp, "rename").mockImplementation(async (from, to) => {
+      await realRename(from, to);
+      if (String(to).endsWith("Pack Show - S01E01.mkv")) controller.abort();
+    });
+    let download: Download;
+    try {
+      download = await runDownload(new FakeDownloader(), 200, "tv", 1, controller.signal);
+    } finally {
+      rename.mockRestore();
+    }
+
+    const season = join(root, "tv", "Pack Show (2021)", "Season 01");
+    expect(download.status).toBe("cancelled");
+    expect(download.savedFiles).toEqual([join(season, "Pack Show - S01E01.mkv")]);
+    expect(Episode.forDownload(download.id).map((episode) => episode.status)).toEqual(["completed", "pending", "pending"]);
+    expect(Attempt.forDownload(download.id)[0]?.toRecord().outcome).toBe("cancelled");
+    expect(await readdir(season)).toEqual(["Pack Show - S01E01.mkv"]);
+  });
+
+  test("saved files are on record before the attempt's cleanup starts, so a restart during it cannot lose them", async () => {
+    // Look at the record as the torrent is removed, the first cleanup step after the save
+    const downloader = new FakeDownloader();
+    const seen: Array<{ files: string[]; phase: string | undefined }> = [];
+    downloader.onRemove = () => {
+      const [current] = Download.list({ page: 1, pageSize: 1 }).items;
+      seen.push({ files: current?.savedFiles ?? [], phase: current ? Attempt.activeFor(current.id)?.phase : undefined });
+    };
+    const download = await runDownload(downloader, 200, "tv", 1);
+
+    // The attempt is already marked done, so a restart now would count it as saved
+    const season = join(root, "tv", "Pack Show (2021)", "Season 01");
+    expect(download.status).toBe("completed");
+    expect(seen).toEqual([
+      {
+        files: [join(season, "Pack Show - S01E01.mkv"), join(season, "Pack Show - S01E02.mkv"), join(season, "Pack Show - S01E03.mkv")],
+        phase: "done",
+      },
+    ]);
+  });
+
+  test("an episode whose file lands although its attempt was caught as stuck is saved, and no other release is tried", async () => {
+    // E01 has a second, worse release that would be tried next
+    const mocked = globalThis.fetch;
+    globalThis.fetch = Object.assign(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        if (url.searchParams.get("query") !== "{TvdbId:555} {Season:1} {Episode:1}") return mocked(input, init);
+        return Response.json([
+          release("Show.S01E01.1080p.WEB-DL.x265-GRP", "show-e01", 1),
+          release("Show.S01E01.720p.HDTV.x264-OTHER", "show-e01-other", 1, 5),
+        ]);
+      },
+      { preconnect: realFetch.preconnect },
+    );
+
+    // The final rename of E01 hangs until the heartbeat has given up on the attempt and its cleanup has begun
+    SettingsStore.update({ watchdog: { stuckTimeoutMinutes: 0.02 } });
+    const downloader = new FakeDownloader();
+    let renaming = false;
+    let cleaning = false;
+    const realRename = fsp.rename;
+    const rename = spyOn(fsp, "rename").mockImplementation(async (from, to) => {
+      if (!String(to).endsWith("Show - S01E01.mkv")) return realRename(from, to);
+      renaming = true;
+      await waitFor(() => cleaning);
+      return realRename(from, to);
+    });
+
+    // Cleanup waits for the late file to be recorded, as it would be if the rename finished first
+    downloader.onRemove = async () => {
+      if (!renaming || cleaning) return;
+      cleaning = true;
+      await waitFor(() => (Download.list({ page: 1, pageSize: 1 }).items[0]?.savedFiles.length ?? 0) > 0);
+    };
+    let download: Download;
+    try {
+      download = await runDownload(downloader, 100, "tv", 1);
+    } finally {
+      rename.mockRestore();
+    }
+
+    expect(Episode.forDownload(download.id).map((episode) => [episode.episodeNumber, episode.status])).toEqual([
+      [1, "completed"],
+      [2, "completed"],
+      [3, "failed"],
+      [4, "unaired"],
+    ]);
+    expect(download.toSummary().result?.episodes).toEqual({ completed: [1, 2], failed: [3], unaired: [4] });
+    const e01 = Episode.forDownload(download.id).find((episode) => episode.episodeNumber === 1);
+    expect(Attempt.forDownload(download.id).filter((attempt) => attempt.episodeId === e01?.id).map((attempt) => attempt.toRecord().outcome)).toEqual([
+      "failed",
+    ]);
+    expect(candidateStatuses(download.id)["Show.S01E01.1080p.WEB-DL.x265-GRP"]).toStartWith("rejected: Stuck: nothing happened while saving");
+    expect(candidateStatuses(download.id)["Show.S01E01.720p.HDTV.x264-OTHER"]).toBe("pending");
+  });
+
   test("cancelling mid-download cleans up and releases the candidate", async () => {
     const downloader = new FakeDownloader();
     downloader.hang = true;
@@ -590,6 +768,69 @@ describe.skipIf(!hasTools)("download pipeline", () => {
     expect(resumed?.status).toBe("completed");
     expect(candidateStatuses(download.id)["The.Matrix.1999.1080p.WEBRip.x264-GRP"]).toBe("succeeded");
     expect(await readdir(join(root, "downloads"))).toEqual([]);
+  });
+
+  /** A movie download caught mid-attempt by a crash: its one candidate attempting, its attempt open. */
+  function crashedMovie(): { download: Download; candidate: Candidate; attempt: Attempt } {
+    const download = Download.create(Title.findOrCreate(603, "movie"), null, null);
+    download.setStatus("downloading");
+    Candidate.insertMany([
+      {
+        downloadId: download.id, episodeId: null, title: "The.Matrix.1999.720p.WEB-DL.x264-OLD", indexer: "Fake",
+        infoHash: null, magnetUri: "magnet:?xt=urn:btih:matrix-old", downloadUrl: null, sizeMB: 2048, seeders: 50,
+        leechers: 1, publishedAt: null, score: 60, status: "pending", rejectionReason: null,
+        parsed: new ReleaseParser().parse("The.Matrix.1999.720p.WEB-DL.x264-OLD"),
+      },
+    ]);
+    const [candidate] = Candidate.forDownload(download.id);
+    if (!candidate) throw new Error("candidate missing");
+    candidate.markAttempting();
+    const attempt = Attempt.start({ downloadId: download.id, candidateId: candidate.id, episodeId: null, run: 1 });
+    return { download, candidate, attempt };
+  }
+
+  test("recovery counts an attempt that crashed after its save finished as a success, and does not download again", async () => {
+    // The file was saved and recorded; only the attempt's cleanup was left
+    const { download, candidate, attempt } = crashedMovie();
+    const saved = join(root, "movies", "The Matrix (1999)", "The Matrix (1999).mkv");
+    await mkdir(dirname(saved), { recursive: true });
+    await Bun.write(saved, "the saved movie");
+    download.recordSavedFiles([saved]);
+    attempt.setPhase("done");
+
+    const downloader = new FakeDownloader();
+    const queue = DownloadQueue.getInstance().useDownloader(downloader, space);
+    await queue.recover();
+    await queue.idle();
+
+    expect(Download.find(download.id)?.toSummary()).toMatchObject({ status: "completed", statusMessage: "Saved to the library" });
+    expect(Attempt.forDownload(download.id).map((entry) => entry.toRecord().outcome)).toEqual(["succeeded"]);
+    expect(Candidate.find(candidate.id)?.status).toBe("succeeded");
+    expect(downloader.startedHandles).toEqual([]);
+    expect(await Bun.file(saved).text()).toBe("the saved movie");
+  });
+
+  test("recovery removes the temp file a crash left mid-copy, and nothing else in the library", async () => {
+    // A copy into the library was under way when the process died
+    const { download, attempt } = crashedMovie();
+    attempt.setPhase("saving");
+    const folder = join(root, "movies", "The Matrix (1999)");
+    await mkdir(folder, { recursive: true });
+    const staged = join(folder, `.${Bun.randomUUIDv7()}.findr-partial`);
+    attempt.setStaging(staged);
+    await Bun.write(staged, "half a movie");
+
+    // Beside it: another Findr's copy in progress, and a file the library already had
+    const foreign = join(folder, `.${Bun.randomUUIDv7()}.findr-partial`);
+    await Bun.write(foreign, "someone else's copy");
+    await Bun.write(join(folder, "The Matrix (1999).en.srt"), "subtitles");
+
+    const queue = DownloadQueue.getInstance().useDownloader(new FakeDownloader(), space);
+    await queue.recover();
+    await queue.idle();
+
+    expect(Download.find(download.id)?.status).toBe("completed");
+    expect((await readdir(folder)).sort()).toEqual([basename(foreign), "The Matrix (1999).en.srt", "The Matrix (1999).mkv"].sort());
   });
 
   /**

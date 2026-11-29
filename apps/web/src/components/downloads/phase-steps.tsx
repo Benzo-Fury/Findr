@@ -15,7 +15,8 @@ interface PhaseStepsProps {
  * amber and the finished ones filled in ink.
  */
 export function PhaseSteps({ phase, className }: PhaseStepsProps) {
-  const current = phase ? PHASE_ORDER.indexOf(phase) : -1
+  // An attempt past its last step (saved, finishing its cleanup) shows every step done
+  const current = phase === "done" ? PHASE_ORDER.length : phase ? PHASE_ORDER.indexOf(phase) : -1
 
   return (
     <ol aria-label="Steps" className={cn("flex items-center gap-1", className)}>

@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { rmSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NamingSettingsSchema } from "@findr/types/settings";
-import { AttemptFailure } from "../pipeline/errors";
+import { AttemptFailure, CancelledError } from "../pipeline/errors";
+import { FullLibraryDisk } from "../../test/FullLibraryDisk";
 import { LibrarySaver } from "./LibrarySaver";
 import { MediaInput } from "./MediaInput";
 import { Sterilizer } from "./Sterilizer";
@@ -82,6 +84,96 @@ describe("LibrarySaver", () => {
     });
     await expect(attempt).rejects.toThrow();
     expect(await readdir(join(root, "movies", "Movie (2024)"))).toEqual([]);
+  });
+
+  test("keeps and reports the files it placed when a later one fails", async () => {
+    // The second file's source vanishes once the first has landed, so placing it fails
+    const second = await source("b.mkv");
+    const placed: Array<{ path: string; episodes: number[] }> = [];
+    const attempt = saver().save(
+      {
+        mediaType: "tv",
+        naming: { title: "Severance", year: "2022" },
+        season: 1,
+        items: [
+          { source: await source("a.mkv"), episodes: [1] },
+          { source: second, episodes: [2] },
+        ],
+      },
+      {
+        onPlaced: (file) => {
+          placed.push(file);
+          rmSync(second, { force: true });
+        },
+      },
+    );
+
+    await expect(attempt).rejects.toThrow();
+    const season = join(root, "tv", "Severance (2022)", "Season 01");
+    expect(placed).toEqual([{ path: join(season, "Severance - S01E01.mkv"), episodes: [1] }]);
+    expect(await readdir(season)).toEqual(["Severance - S01E01.mkv"]);
+  });
+
+  test("a library disk filling up mid-copy keeps earlier files and never touches one already there", async () => {
+    // The library is another disk with room for one more file; E02 is already in it
+    const season = join(root, "tv", "Severance (2022)", "Season 01");
+    await mkdir(season, { recursive: true });
+    await writeFile(join(season, "Severance - S01E02.mkv"), "the old E02");
+    const disk = new FullLibraryDisk(join(root, "tv"), 1).install();
+
+    const placed: string[] = [];
+    try {
+      const attempt = saver().save(
+        {
+          mediaType: "tv",
+          naming: { title: "Severance", year: "2022" },
+          season: 1,
+          items: [
+            { source: await source("a.mkv"), episodes: [1] },
+            { source: await source("b.mkv"), episodes: [2] },
+            { source: await source("c.mkv"), episodes: [3] },
+          ],
+        },
+        { onPlaced: (file) => placed.push(file.path) },
+      );
+      await expect(attempt).rejects.toThrow("ENOSPC");
+    } finally {
+      disk.restore();
+    }
+
+    // E01 landed and was reported; the existing E02 is intact; no temp is left and E03 was never started
+    expect(placed).toEqual([join(season, "Severance - S01E01.mkv")]);
+    expect((await readdir(season)).sort()).toEqual(["Severance - S01E01.mkv", "Severance - S01E02.mkv"]);
+    expect(await Bun.file(join(season, "Severance - S01E01.mkv")).text()).toBe("video bytes");
+    expect(await Bun.file(join(season, "Severance - S01E02.mkv")).text()).toBe("the old E02");
+  });
+
+  test("stops before the next file once cancelled, keeping the ones it placed", async () => {
+    const controller = new AbortController();
+    const placed: string[] = [];
+    const attempt = saver().save(
+      {
+        mediaType: "tv",
+        naming: { title: "Severance", year: "2022" },
+        season: 1,
+        items: [
+          { source: await source("a.mkv"), episodes: [1] },
+          { source: await source("b.mkv"), episodes: [2] },
+        ],
+      },
+      {
+        signal: controller.signal,
+        onPlaced: (file) => {
+          placed.push(file.path);
+          controller.abort();
+        },
+      },
+    );
+
+    await expect(attempt).rejects.toBeInstanceOf(CancelledError);
+    const season = join(root, "tv", "Severance (2022)", "Season 01");
+    expect(placed).toEqual([join(season, "Severance - S01E01.mkv")]);
+    expect(await readdir(season)).toEqual(["Severance - S01E01.mkv"]);
   });
 
   test("fails clearly when the library is not configured", async () => {

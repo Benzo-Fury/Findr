@@ -16,7 +16,7 @@
  */
 
 import { rm } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import type { MediaType } from "@findr/types/media";
 import type { VpnStatus } from "@findr/types/vpn";
 import { Attempt } from "../db/models/Attempt";
@@ -27,6 +27,7 @@ import { SettingsStore } from "../db/models/SettingsStore";
 import { Title } from "../db/models/Title";
 import type { Downloader } from "../downloader/Downloader";
 import { TinyTorrentDownloader } from "../downloader/TinyTorrentDownloader";
+import { STAGING_SUFFIX } from "../media/LibrarySaver";
 import SelfManagedSingleton from "../other/SelfManagedSingleton";
 import VpnGuard from "../vpn/VpnGuard";
 import { AttemptRunner } from "./AttemptRunner";
@@ -184,16 +185,28 @@ export default class DownloadQueue extends SelfManagedSingleton {
   /**
    * Restores a consistent state after a restart and resumes work. Attempts
    * that were in flight when the process died are closed as interrupted, their
-   * candidates rejected, their scratch directories deleted and their torrents
-   * removed from the client. Every unfinished download is then re-queued.
+   * candidates rejected, their scratch directories deleted, any temporary file
+   * they left in the library removed, and their torrents removed from the
+   * client. One that had already saved everything and was only cleaning up
+   * counts as a success instead, and its movie as saved. Every unfinished
+   * download is then re-queued.
    */
   public async recover(): Promise<void> {
     const downloadsRoot = SettingsStore.load().paths.downloads;
 
     // Close out attempts the previous process never finished
     for (const attempt of Attempt.unfinished()) {
-      attempt.finish("interrupted", "Interrupted by a server restart");
-      Candidate.find(attempt.candidateId)?.reject("Interrupted by a server restart");
+      await this.removeStaging(attempt.staging);
+      if (attempt.phase === "done") {
+        // Its files were all saved and recorded; only its cleanup was cut short
+        attempt.finish("succeeded");
+        Candidate.find(attempt.candidateId)?.markSucceeded();
+        const download = Download.find(attempt.downloadId);
+        if (download?.mediaType === "movie" && !download.isFinished) download.finish("completed", "Saved to the library");
+      } else {
+        attempt.finish("interrupted", "Interrupted by a server restart");
+        Candidate.find(attempt.candidateId)?.reject("Interrupted by a server restart");
+      }
       if (downloadsRoot && isAbsolute(downloadsRoot)) {
         await rm(join(downloadsRoot, attempt.downloadId, attempt.candidateId), { recursive: true, force: true });
       }
@@ -307,6 +320,19 @@ export default class DownloadQueue extends SelfManagedSingleton {
     if (!Download.find(id)?.isFinished) return;
     await this.removeScratch(id).catch((error: unknown) => {
       console.warn(`[Queue] Could not clear scratch files for ${id}:`, error instanceof Error ? error.message : error);
+    });
+  }
+
+  /**
+   * Deletes the temporary library file an attempt killed mid-save left
+   * behind. Only that one file goes: its unique name was made and recorded by
+   * this server, so no library file and no other Findr's save can be using
+   * it, and nothing of this server's is saving before recovery ends. Never throws.
+   */
+  private async removeStaging(path: string | null): Promise<void> {
+    if (!path || !isAbsolute(path) || !basename(path).endsWith(STAGING_SUFFIX)) return;
+    await rm(path, { force: true }).catch((error: unknown) => {
+      console.warn(`[Queue] Could not remove the temporary file ${path}:`, error instanceof Error ? error.message : error);
     });
   }
 

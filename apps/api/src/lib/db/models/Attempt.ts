@@ -24,6 +24,7 @@ interface AttemptRow {
   finished_at: number | null;
   bytes: number | null;
   timings: string | null;
+  staging: string | null;
 }
 
 /** Milliseconds an attempt spent in each phase it reached. */
@@ -53,6 +54,7 @@ export class Attempt extends Model {
   private finishedAtValue: number | null;
   private bytesValue: number | null;
   private timingsValue: AttemptTimings;
+  private stagingValue: string | null;
   /** When the current phase began, for timing it. */
   private phaseStartedAt: number;
   /** Whether this instance is running the attempt; one loaded later, as after a restart, doesn't time phases. */
@@ -73,6 +75,7 @@ export class Attempt extends Model {
     this.finishedAtValue = row.finished_at;
     this.bytesValue = row.bytes;
     this.timingsValue = row.timings ? (JSON.parse(row.timings) as AttemptTimings) : {};
+    this.stagingValue = row.staging;
     this.phaseStartedAt = row.started_at;
   }
 
@@ -102,6 +105,7 @@ export class Attempt extends Model {
       finished_at: null,
       bytes: null,
       timings: null,
+      staging: null,
     };
 
     this.db
@@ -171,8 +175,13 @@ export class Attempt extends Model {
 
   // ---------- Mutations ---------- //
 
-  /** Moves the attempt to a new phase, resetting progress unless given, and records how long the last one took. */
+  /**
+   * Moves the attempt to a new phase, resetting progress unless given, and
+   * records how long the last one took. A finished attempt keeps its phase:
+   * work abandoned as stuck can still complete a step afterwards.
+   */
   public setPhase(phase: AttemptPhase, progress = 0): void {
+    if (this.outcomeValue !== null) return;
     const timings = this.closePhase();
     Attempt.db
       .query("UPDATE attempts SET phase = $phase, progress = $progress, timings = $timings WHERE id = $id")
@@ -185,6 +194,20 @@ export class Attempt extends Model {
   public setBytes(bytes: number): void {
     Attempt.db.query("UPDATE attempts SET bytes = $bytes WHERE id = $id").run({ id: this.id, bytes });
     this.bytesValue = bytes;
+  }
+
+  /**
+   * Records the temporary file the save is about to create in the library,
+   * before it exists, so recovery can remove it if the process dies first.
+   */
+  public setStaging(path: string): void {
+    Attempt.db.query("UPDATE attempts SET staging = $path WHERE id = $id").run({ id: this.id, path });
+    this.stagingValue = path;
+  }
+
+  /** The temporary library file the attempt last staged, or null if it never saved. */
+  public get staging(): string | null {
+    return this.stagingValue;
   }
 
   /** Records progress within the current phase, clamped to 0–1. */

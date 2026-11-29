@@ -6,7 +6,17 @@
  * Every file lands atomically. It is first placed under a hidden temporary
  * name inside the destination directory, then renamed into place; a rename
  * within one directory is atomic, so the library never shows a half-written
- * file, and a failure part-way leaves nothing behind but a cleaned-up temp.
+ * file. Whatever was already at that name stays untouched until the final
+ * rename replaces it, and a file that fails part-way leaves only its temp,
+ * which is removed. A process killed mid-copy cannot remove it, so each temp
+ * is reported through `onStaging` before it is created, for recovery to
+ * remove on the next start.
+ *
+ * Files are placed one at a time, so a save that fails part-way (a full disk,
+ * a cancel) keeps the files it placed before the failure: they are complete
+ * and good. Each is reported through `onPlaced` as it lands, so the caller
+ * can record it before the next one starts and the library never holds a
+ * file that no download knows about.
  */
 
 import { createReadStream, createWriteStream } from "node:fs";
@@ -43,13 +53,39 @@ export interface SaveRequest {
   items: SaveItem[];
 }
 
+/** A file the saver put in the library, with the episodes it holds. */
+export interface PlacedFile {
+  path: string;
+  /** Empty for movies. */
+  episodes: number[];
+}
+
 /** Optional hooks for following and stopping a save. */
 export interface SaveOptions {
-  /** Stops a copy part-way; nothing reaches the library once it fires. */
+  /**
+   * Stops the save: a copy under way is abandoned and no further file is
+   * placed. Files placed before it fired stay, and only a final rename
+   * already under way when it fires can still land.
+   */
   signal?: AbortSignal;
   /** Called with 0–1 across every item as bytes land. */
   onProgress?: (progress: number) => void;
+  /**
+   * Called as each file lands in the library, before the next is started,
+   * including when a later file then fails. Recording the file here is what
+   * keeps a part-way failure from leaving it unknown to every download.
+   */
+  onPlaced?: (file: PlacedFile) => void;
+  /**
+   * Called with each temporary file's path before it is created, so the
+   * caller can record it and remove it after a crash, which is the one time
+   * the saver cannot remove it itself.
+   */
+  onStaging?: (temporary: string) => void;
 }
+
+/** Ends the name of every temporary file the saver stages in the library. */
+export const STAGING_SUFFIX = ".findr-partial";
 
 /** Characters illegal on macOS, Linux or Windows filesystems. */
 const ILLEGAL_CHARACTERS = /[<>:"/\\|?*\u0000-\u001f]+/g;
@@ -67,7 +103,11 @@ export class LibrarySaver {
     private readonly templates: NamingSettings,
   ) {}
 
-  /** Saves every item, returning the final library paths in the same order. */
+  /**
+   * Saves every item, returning the final library paths in the same order.
+   * On a failure it throws, and the items placed before it stay in the
+   * library, each already passed to `onPlaced`.
+   */
   public async save(request: SaveRequest, options: SaveOptions = {}): Promise<string[]> {
     const directory = this.destinationDirectory(request);
     await mkdir(directory, { recursive: true });
@@ -81,11 +121,14 @@ export class LibrarySaver {
       options.onProgress?.(placed / total);
     };
 
-    // Place each file atomically; stop at the first failure
+    // Place each file atomically, reporting it the moment it lands; stop at
+    // the first failure, or before the next file once the save is stopped
     const saved: string[] = [];
     for (const [index, item] of request.items.entries()) {
+      if (options.signal) throwIfCancelled(options.signal);
       const target = join(directory, this.fileName(request, item) + EXTENSION);
-      const moved = await this.placeAtomically(item.source, target, options.signal, report);
+      const moved = await this.placeAtomically(item.source, target, options.signal, report, options.onStaging);
+      options.onPlaced?.({ path: target, episodes: item.episodes });
       if (moved) report(sizes[index] ?? 0);
       saved.push(target);
     }
@@ -144,8 +187,10 @@ export class LibrarySaver {
     target: string,
     signal: AbortSignal | undefined,
     onBytes: (bytes: number) => void,
+    onStaging: ((temporary: string) => void) | undefined,
   ): Promise<boolean> {
-    const temporary = join(target, "..", `.${Bun.randomUUIDv7()}.findr-partial`);
+    const temporary = join(target, "..", `.${Bun.randomUUIDv7()}${STAGING_SUFFIX}`);
+    onStaging?.(temporary);
 
     try {
       // Stage the file under the temp name in the destination directory

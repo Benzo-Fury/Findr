@@ -16,6 +16,10 @@
  *
  * Everything is persisted as it happens, so a restart resumes from the
  * database: finished units are skipped and in-flight attempts are discarded.
+ * Each file is recorded the moment it lands in the library, with the episodes
+ * it completes, so one an attempt saved before failing (a season pack whose
+ * disk filled up after a few episodes), being cancelled or the process dying
+ * is still known: it is listed, played, and not fetched again.
  */
 
 import type { MediaType } from "@findr/types/media";
@@ -26,12 +30,12 @@ import type { Download } from "../db/models/Download";
 import { Episode } from "../db/models/Episode";
 import { SettingsStore } from "../db/models/SettingsStore";
 import type { InspectionTarget } from "../downloader/FileInspector";
-import type { TitleNaming } from "../media/LibrarySaver";
+import type { PlacedFile, TitleNaming } from "../media/LibrarySaver";
 import MediaIndexer from "../playback/MediaIndexer";
 import type { TitleQuery } from "../prowlarr/Prowlarr";
 import type { ScoreTarget } from "../releases/ReleaseScorer";
 import TMDB, { type SeasonEpisode, type TitleFacts } from "../tmdb/TMDB";
-import type { AttemptResult, AttemptRunner } from "./AttemptRunner";
+import type { AttemptRunner } from "./AttemptRunner";
 import { CandidateSearch } from "./CandidateSearch";
 import { AttemptFailure, CancelledError, FatalDownloadError, SuspendedError, throwIfCancelled } from "./errors";
 import type { RelevanceContext } from "./RelevanceFilter";
@@ -44,12 +48,17 @@ interface WorkUnit {
   episode: Episode | null;
   /** Human-readable name for status messages. */
   label: string;
+  /**
+   * The episodes a file this unit saves can complete: every aired one for
+   * the season pack, the episode itself, none for a movie.
+   */
+  covers: Episode[];
   query: TitleQuery;
   target: ScoreTarget;
   inspection: InspectionTarget;
 }
 
-type UnitOutcome = { ok: true; result: AttemptResult } | { ok: false; reason: string };
+type UnitOutcome = { ok: true } | { ok: false; reason: string };
 
 /** Facts shared by every unit of the download. */
 interface DownloadContext {
@@ -68,6 +77,8 @@ const UNEXPECTED_FAILURE = "Something went wrong inside Findr. Retry the downloa
 export class DownloadRunner {
   /** Units searched during this run; each is searched at most once per run. */
   private readonly searched = new Set<string>();
+  /** Units that saved at least one file during this run. */
+  private readonly savedUnits = new Set<string>();
   private readonly search = new CandidateSearch();
 
   constructor(
@@ -100,6 +111,7 @@ export class DownloadRunner {
     const outcome = await this.runUnit(context, {
       episode: null,
       label: "Movie",
+      covers: [],
       query: this.query(context, {}),
       target: { kind: "movie", year: context.facts.year },
       inspection: { kind: "movie" },
@@ -133,25 +145,20 @@ export class DownloadRunner {
     const airedNumbers = aired.map((episode) => episode.episodeNumber);
     const missing = () => aired.filter((episode) => episode.status !== "completed");
 
-    // Season pack: only while nothing is saved yet, unless a user pinned a pack
+    // Season pack: only while nothing is saved yet, unless a user pinned a
+    // pack. Its episodes are marked completed as each file is saved
     const pinnedPack = Candidate.pendingFor(this.download.id, null).some((candidate) => candidate.pinned);
     let packNote: string | null = null;
     if (missing().length === aired.length || pinnedPack) {
       const outcome = await this.runUnit(context, {
         episode: null,
         label: `Season ${season} pack`,
+        covers: aired,
         query: this.query(context, { season }),
         target: { kind: "season", season, episodeCount: aired.length },
         inspection: { kind: "season", season, requiredEpisodes: airedNumbers },
       });
-
-      if (outcome.ok) {
-        for (const episode of aired) {
-          if (outcome.result.episodes.includes(episode.episodeNumber)) episode.setStatus("completed");
-        }
-      } else {
-        packNote = outcome.reason;
-      }
+      if (!outcome.ok) packNote = outcome.reason;
     }
 
     // Fall back to fetching each missing episode on its own
@@ -163,14 +170,16 @@ export class DownloadRunner {
       const outcome = await this.runUnit(context, {
         episode,
         label: code,
+        covers: [episode],
         query: this.query(context, { season, episode: episode.episodeNumber }),
         target: { kind: "episode", season, episode: episode.episodeNumber },
         inspection: { kind: "episode", season, episode: episode.episodeNumber },
       });
 
+      // An episode whose file landed late stays completed even if its unit gave up
       if (outcome.ok) {
         episode.setStatus("completed");
-      } else {
+      } else if (episode.status !== "completed") {
         episode.setStatus("failed", outcome.reason);
       }
     }
@@ -259,6 +268,12 @@ export class DownloadRunner {
       const outcome = await this.attempt(context, unit, candidate, settings);
       if (outcome.ok) return outcome;
       lastFailure = outcome.reason;
+
+      // A failed attempt can still have saved all the unit needed, as when it
+      // was caught as stuck on a rename that then finished; don't fetch it again
+      if (this.savedUnits.has(this.unitKey(unit)) && unit.covers.every((episode) => episode.status === "completed")) {
+        return { ok: true };
+      }
     }
   }
 
@@ -285,7 +300,7 @@ export class DownloadRunner {
     this.download.setStatus("downloading", `${unit.label}: ${candidate.title}`);
 
     try {
-      const result = await this.attempts.run({
+      await this.attempts.run({
         downloadId: this.download.id,
         mediaType: this.download.mediaType,
         season: this.download.season,
@@ -295,14 +310,13 @@ export class DownloadRunner {
         naming: context.naming,
         settings,
         signal: this.signal,
+        onSaved: (file) => this.recordSaved(unit, file),
       });
 
-      // Success: record the files right away so a restart cannot lose them
+      // Success: every file is already on record
       candidate.markSucceeded();
       attempt.finish("succeeded");
-      this.download.recordSavedFiles(result.files);
-      MediaIndexer.getInstance().enqueue(this.download.id, result.saved);
-      return { ok: true, result };
+      return { ok: true };
     } catch (error) {
       // The release was bad; move on to the next one
       if (error instanceof AttemptFailure) {
@@ -323,6 +337,21 @@ export class DownloadRunner {
       }
       attempt.finish("interrupted", this.message(error));
       throw error instanceof FatalDownloadError ? error : new FatalDownloadError(UNEXPECTED_FAILURE, { cause: error });
+    }
+  }
+
+  /**
+   * Records a file the moment it lands in the library, whether or not its
+   * attempt goes on to succeed: on the download's result, so it is listed and
+   * a restart cannot lose it; with the indexer, so it can be played; and on
+   * the episodes it holds, so the fallback and a retry do not fetch them again.
+   */
+  private recordSaved(unit: WorkUnit, file: PlacedFile): void {
+    this.savedUnits.add(this.unitKey(unit));
+    this.download.recordSavedFiles([file.path]);
+    MediaIndexer.getInstance().enqueue(this.download.id, [file]);
+    for (const episode of unit.covers) {
+      if (file.episodes.includes(episode.episodeNumber)) episode.setStatus("completed");
     }
   }
 
