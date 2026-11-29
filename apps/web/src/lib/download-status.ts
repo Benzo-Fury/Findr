@@ -67,10 +67,25 @@ export function episodesToAir(download: DownloadSummary): number {
   return download.result?.episodes?.unaired.length ?? 0
 }
 
+/**
+ * Whether a followed season was requested before any episode aired, so it
+ * ended "failed" only because there was nothing to fetch yet.
+ */
+export function waitingToAir(download: DownloadSummary): boolean {
+  const episodes = download.result?.episodes
+  return (
+    download.status === "failed" &&
+    download.following &&
+    episodes !== undefined &&
+    episodes.completed.length === 0 &&
+    episodes.failed.length === 0
+  )
+}
+
 /** How a download reads in the library: its status, unless its files are gone or the season is still airing. */
 export function downloadStatus(download: DownloadSummary): StatusStyle {
   if (filesMissing(download)) return FILES_MISSING
-  if (download.status === "completed" && download.following) return AIRING
+  if (download.following && (download.status === "completed" || waitingToAir(download))) return AIRING
   return DOWNLOAD_STATUS[download.status]
 }
 
