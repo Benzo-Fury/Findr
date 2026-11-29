@@ -68,11 +68,14 @@ const TERMINAL_SQL = TERMINAL_DOWNLOAD_STATUSES.map((status) => `'${status}'`).j
 /** Finished statuses a followed season can have. A cancelled one was stopped on purpose, so it stays stopped. */
 const FOLLOWED_SQL = "'completed', 'partial', 'failed'";
 
-/** Holds for `d` when no later download of the same title and season exists, so a season re-requested by hand is followed once. */
+/**
+ * Holds for `d` when no later download of the same title and season exists, so a season re-requested by hand is followed once.
+ * Downloads created in the same millisecond are ordered by insertion (`rowid`), as their ids are random.
+ */
 const LATEST_OF_SEASON = `NOT EXISTS (
   SELECT 1 FROM downloads later
   WHERE later.title_id = d.title_id AND later.season IS d.season
-    AND (later.created_at > d.created_at OR (later.created_at = d.created_at AND later.id > d.id)))`;
+    AND (later.created_at > d.created_at OR (later.created_at = d.created_at AND later.rowid > d.rowid)))`;
 
 // ---------- Model ---------- //
 
