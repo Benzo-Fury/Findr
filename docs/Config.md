@@ -148,6 +148,7 @@ How much each quality signal counts when ranking releases that passed the hard f
 |---|---|---|
 | `maxConcurrent` | `2` | Downloads running at once. |
 | `maxAttempts` | `5` | Failed attempts allowed per unit of work - the movie, the season pack, or each episode - in one run before that unit gives up. Attempts cut short by a restart or by an unavailable service do not count. |
+| `followAiring` | `true` | Keep fetching seasons that are still airing. Every 6 hours Findr checks TMDB for each season whose latest download saved what had aired and left episodes still to air, and retries it once an episode aired the day before or earlier. Only the missing episodes are fetched. An aired episode that failed (usually because no release was out yet), or that a run stopped by an unavailable service never reached, is retried on each check for 14 days after it aired. A cancelled season is not followed. |
 
 ### Download watchdog - `watchdog`
 

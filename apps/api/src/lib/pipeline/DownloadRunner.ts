@@ -126,7 +126,8 @@ export class DownloadRunner {
     const episodes = await this.planEpisodes(season);
     const aired = episodes.filter((episode) => episode.status !== "unaired");
     if (aired.length === 0) {
-      this.download.finish("failed", `No episodes of season ${season} have aired yet`, this.tally(episodes));
+      const later = SettingsStore.section("queue").followAiring ? ". Findr will fetch each one as it airs" : "";
+      this.download.finish("failed", `No episodes of season ${season} have aired yet${later}`, this.tally(episodes));
       return;
     }
     const airedNumbers = aired.map((episode) => episode.episodeNumber);
@@ -177,10 +178,11 @@ export class DownloadRunner {
     // Summarise by how many aired episodes made it
     const tally = this.tally(episodes);
     const saved = tally.completed.length;
+    const toAir = tally.unaired.length > 0 ? `; ${tally.unaired.length} still to air` : "";
     if (saved === aired.length) {
-      this.download.finish("completed", `Saved all ${saved} aired episode(s)`, tally);
+      this.download.finish("completed", `Saved all ${saved} aired episode(s)${toAir}`, tally);
     } else if (saved > 0) {
-      this.download.finish("partial", `Saved ${saved} of ${aired.length} aired episodes`, tally);
+      this.download.finish("partial", `Saved ${saved} of ${aired.length} aired episodes${toAir}`, tally);
     } else {
       this.download.finish("failed", packNote ?? "No episode could be downloaded", tally);
     }

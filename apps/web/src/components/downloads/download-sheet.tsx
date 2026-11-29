@@ -1,6 +1,6 @@
 import * as React from "react"
 import { AnimatePresence, motion } from "motion/react"
-import { ArrowRightIcon, ArrowsClockwiseIcon, ProhibitIcon, TrashIcon } from "@phosphor-icons/react"
+import { ArrowRightIcon, ArrowsClockwiseIcon, CalendarDotsIcon, ProhibitIcon, TrashIcon } from "@phosphor-icons/react"
 import type { AttemptRecord, CandidateRecord, DownloadDetail, EpisodeRecord } from "@findr/types/downloads"
 import { cancelDownload, deleteDownload, fetchDownload, retryDownload } from "@/lib/api"
 import { ATTEMPT_OUTCOME, ATTEMPT_PHASE, DOWNLOAD_STATUS, EPISODE_STATUS, TONE_FILL, isActive } from "@/lib/download-status"
@@ -158,12 +158,23 @@ function Body({ downloadId, onClose, onOpenTitle }: BodyProps) {
       </AnimatePresence>
 
       {detail.statusMessage && !running && <p className="mt-5 text-[0.9375rem] leading-relaxed text-ink-2">{detail.statusMessage}</p>}
+      {detail.following && !running && (
+        <p className="mt-1.5 flex items-center gap-2 text-[0.875rem] text-ink-2">
+          <CalendarDotsIcon aria-hidden weight="bold" className="size-4 shrink-0 text-ink-3" />
+          Findr fetches each episode still to air the day after it airs.
+        </p>
+      )}
 
       {/* Actions */}
       <div className="mt-5 flex flex-wrap items-center gap-2">
         {running && (
           <Button variant="outline" icon={ProhibitIcon} loading={busy === "cancel"} disabled={busy !== null} onClick={() => run("cancel", () => cancelDownload(downloadId), "Download cancelled")}>
             Cancel
+          </Button>
+        )}
+        {!running && detail.status === "completed" && detail.mediaType === "tv" && (
+          <Button variant="outline" icon={ArrowsClockwiseIcon} loading={busy === "retry" && !tryingId} disabled={busy !== null} onClick={() => run("retry", () => retryDownload(downloadId), "Checking for new episodes")}>
+            Check for new episodes
           </Button>
         )}
         {!running && detail.status !== "completed" && (

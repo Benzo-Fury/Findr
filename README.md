@@ -35,7 +35,7 @@ If a torrent is fake, dead, too slow or contains something dodgy, Findr throws i
 - **Built-in torrent client** - no qBittorrent or Transmission needed. Findr doesn't seed.
 - **Safe files** - checks each torrent's file list before downloading and rejects executables, scripts and archives. Only the video files are downloaded.
 - **Clean output** - every file is remuxed to video and audio only, and only common containers and codecs get into your library.
-- **Full seasons** - grabs a season pack when there is one, otherwise downloads each episode separately.
+- **Full seasons** - grabs a season pack when there is one, otherwise downloads each episode separately. A season still airing keeps going: each new episode is fetched the day after it airs.
 - **Never stuck** - stalled or slow torrents are dropped and the next one is tried.
 - **Watch in the browser** *(optional)* - play your library without a media server, with resume, continue watching, next episode and scrubbing thumbnails, and cast it to a TV with Chromecast, AirPlay or DLNA, on the server's network or yours (a small bridge reaches DLNA TVs away from the server). Files are sent as they are when the device can play them, and converted when it can't, on the CPU or a hardware encoder. See [docs/Playback.md](docs/Playback.md).
 - **VPN killswitch** *(optional)* - torrent traffic only goes through your VPN, and downloads pause if it drops. See [docs/VPN.md](docs/VPN.md).

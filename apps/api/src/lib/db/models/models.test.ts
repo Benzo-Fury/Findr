@@ -133,6 +133,41 @@ describe("Download", () => {
     }
   });
 
+  test("follows the latest finished season with episodes still to air", () => {
+    const title = Title.findOrCreate(1399, "tv");
+    const finishAiring = (download: Download) => {
+      Episode.ensure(download.id, [
+        { number: 1, status: "completed" },
+        { number: 2, status: "unaired" },
+      ]);
+      download.finish("completed", "Saved", { completed: [1], failed: [], unaired: [2] });
+    };
+
+    // Finished with an episode to come: followed
+    const first = Download.create(title, 1, null);
+    expect(first.toSummary().following).toBe(false);
+    finishAiring(first);
+    expect(Download.find(first.id)?.toSummary().following).toBe(true);
+    expect(Download.following().map((download) => download.id)).toEqual([first.id]);
+
+    // Turning the setting off stops the promise, though the follower's list is unchanged
+    SettingsStore.update({ queue: { followAiring: false } });
+    expect(Download.find(first.id)?.toSummary().following).toBe(false);
+    SettingsStore.update({ queue: { followAiring: true } });
+
+    // Requested again: only the newer download is followed
+    const second = Download.create(title, 1, null);
+    expect(Download.following()).toEqual([]);
+    finishAiring(second);
+    expect(Download.find(first.id)?.toSummary().following).toBe(false);
+    expect(Download.following().map((download) => download.id)).toEqual([second.id]);
+
+    // Cancelled on purpose: no longer followed
+    second.setStatus("cancelled", "Cancelled");
+    expect(Download.following()).toEqual([]);
+    expect(Download.find(second.id)?.toSummary().following).toBe(false);
+  });
+
   test("a new run re-queues and increments the run counter", () => {
     const download = Download.create(Title.findOrCreate(1, "movie"), null, null);
     download.finish("failed", "No candidates");

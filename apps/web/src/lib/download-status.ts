@@ -4,6 +4,7 @@
  */
 
 import {
+  CalendarDotsIcon,
   CheckCircleIcon,
   CircleDashedIcon,
   CircleNotchIcon,
@@ -58,9 +59,19 @@ export function filesMissing(download: DownloadSummary): boolean {
   return saved > 0 && download.missingFiles >= saved
 }
 
-/** How a download reads in the library: its status, unless its files are gone. */
+/** A season saved as far as it has aired, whose later episodes Findr fetches as they air. */
+export const AIRING: StatusStyle = { label: "Airing", icon: CalendarDotsIcon, tone: "ok" }
+
+/** How many of a finished season's episodes have not aired yet. */
+export function episodesToAir(download: DownloadSummary): number {
+  return download.result?.episodes?.unaired.length ?? 0
+}
+
+/** How a download reads in the library: its status, unless its files are gone or the season is still airing. */
 export function downloadStatus(download: DownloadSummary): StatusStyle {
-  return filesMissing(download) ? FILES_MISSING : DOWNLOAD_STATUS[download.status]
+  if (filesMissing(download)) return FILES_MISSING
+  if (download.status === "completed" && download.following) return AIRING
+  return DOWNLOAD_STATUS[download.status]
 }
 
 export const EPISODE_STATUS: Record<EpisodeStatus, StatusStyle> = {

@@ -59,6 +59,11 @@ export const QueueSettingsSchema = z.object({
   maxConcurrent: z.number().int().min(1).max(10).default(2),
   /** Failed attempts allowed per movie, season pack stage, or episode before it fails. */
   maxAttempts: z.number().int().min(1).max(25).default(5),
+  /**
+   * Keep checking seasons that are still airing, and fetch each new episode
+   * once it has aired, by retrying the season's download.
+   */
+  followAiring: z.boolean().default(true),
 });
 
 /** Thresholds that abandon a torrent which is not going to finish. */
