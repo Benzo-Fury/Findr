@@ -183,18 +183,22 @@ export class Download extends Model {
   /**
    * The season downloads a follower should check for newly aired episodes:
    * the latest download of each season, finished on its own (not cancelled),
-   * that still has episodes waiting to air, failed, or never tried. Oldest first.
+   * that still has episodes waiting to air, or failed or never tried and last
+   * touched since `retriedSince` (older ones are left for a manual retry).
+   * Oldest first.
    */
-  public static following(): Download[] {
+  public static following(retriedSince: Date): Download[] {
     return this.db
-      .query<DownloadRow, []>(
+      .query<DownloadRow, { since: number }>(
         `${SELECT_DOWNLOAD}
          WHERE t.media_type = 'tv' AND d.status IN (${FOLLOWED_SQL})
            AND ${LATEST_OF_SEASON}
-           AND EXISTS (SELECT 1 FROM episodes e WHERE e.download_id = d.id AND e.status IN ('unaired', 'failed', 'pending'))
+           AND EXISTS (
+             SELECT 1 FROM episodes e WHERE e.download_id = d.id
+               AND (e.status = 'unaired' OR (e.status IN ('failed', 'pending') AND e.updated_at >= $since)))
          ORDER BY d.created_at`,
       )
-      .all()
+      .all({ since: retriedSince.getTime() })
       .map((row) => new Download(row));
   }
 

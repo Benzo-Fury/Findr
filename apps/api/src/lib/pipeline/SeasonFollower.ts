@@ -104,7 +104,9 @@ export default class SeasonFollower extends SelfManagedSingleton {
     if (!SettingsStore.section("queue").followAiring) return [];
     const retried: string[] = [];
 
-    for (const download of Download.following()) {
+    // Seasons with nothing to air and no episode retried lately have nothing left to fetch
+    const retriedSince = new Date(now.getTime() - FAILED_RETRY_DAYS * DAY_MS);
+    for (const download of Download.following(retriedSince)) {
       const season = download.season ?? 0;
       try {
         // Ask TMDB for the season's air dates as they stand today

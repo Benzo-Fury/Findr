@@ -148,7 +148,7 @@ describe("Download", () => {
     expect(first.toSummary().following).toBe(false);
     finishAiring(first);
     expect(Download.find(first.id)?.toSummary().following).toBe(true);
-    expect(Download.following().map((download) => download.id)).toEqual([first.id]);
+    expect(Download.following(new Date(0)).map((download) => download.id)).toEqual([first.id]);
 
     // Turning the setting off stops the promise, though the follower's list is unchanged
     SettingsStore.update({ queue: { followAiring: false } });
@@ -157,15 +157,25 @@ describe("Download", () => {
 
     // Requested again: only the newer download is followed
     const second = Download.create(title, 1, null);
-    expect(Download.following()).toEqual([]);
+    expect(Download.following(new Date(0))).toEqual([]);
     finishAiring(second);
     expect(Download.find(first.id)?.toSummary().following).toBe(false);
-    expect(Download.following().map((download) => download.id)).toEqual([second.id]);
+    expect(Download.following(new Date(0)).map((download) => download.id)).toEqual([second.id]);
 
     // Cancelled on purpose: no longer followed
     second.setStatus("cancelled", "Cancelled");
-    expect(Download.following()).toEqual([]);
+    expect(Download.following(new Date(0))).toEqual([]);
     expect(Download.find(second.id)?.toSummary().following).toBe(false);
+
+    // Fully aired with a failed episode: followed only while it was retried lately
+    const aired = Download.create(title, 2, null);
+    Episode.ensure(aired.id, [
+      { number: 1, status: "completed" },
+      { number: 2, status: "failed" },
+    ]);
+    aired.finish("partial", "Saved 1 of 2", { completed: [1], failed: [2], unaired: [] });
+    expect(Download.following(new Date(0)).map((download) => download.id)).toEqual([aired.id]);
+    expect(Download.following(new Date(Date.now() + 60_000))).toEqual([]);
   });
 
   test("a new run re-queues and increments the run counter", () => {
