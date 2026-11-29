@@ -402,7 +402,12 @@ export class DownloadRunner {
     }
 
     // Environment problems fail the download with their explanation; bugs with a
-    // plain one. The technical cause goes to the log, never to the user
+    // plain one. The technical cause goes to the log, never to the user.
+    // Episodes caught mid-flight were never really tried, so they go back to
+    // pending for the next run (or the season follower) to pick up
+    for (const episode of Episode.forDownload(this.download.id)) {
+      if (episode.status === "searching" || episode.status === "downloading") episode.setStatus("pending");
+    }
     const fatal = error instanceof FatalDownloadError;
     const cause = fatal ? error.cause : error;
     if (cause !== undefined) console.error(`[Download ${this.download.id}] Failed:`, cause);
