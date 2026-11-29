@@ -5,7 +5,7 @@
  * judged per codec where the device measured it (`DeviceProfile.decoders`),
  * so a 4K or HDR file a smaller or SDR screen still decodes is copied, and
  * the device scales or maps it down itself. Audio is copied when the
- * device takes the codec and converted to stereo AAC otherwise, which is
+ * device takes the codec and its channels, and converted to stereo AAC otherwise, which is
  * cheap enough to allow always. Every reason for re-encoding is recorded so it
  * can be shown to the user.
  *
@@ -95,8 +95,11 @@ export class PlaybackDecider {
 
     // Audio: copy what the device decodes, else convert
     const audioCodec = AUDIO_CODECS[audio.codec];
-    const copyAudio = audioCodec !== undefined && profile.audioCodecs.includes(audioCodec);
-    const reasons: string[] = copyAudio ? [] : [`audio_codec:${audio.codec}`];
+    const reasons: string[] = [];
+    if (audioCodec === undefined || !profile.audioCodecs.includes(audioCodec)) reasons.push(`audio_codec:${audio.codec}`);
+    // More channels than the device plays, such as 5.1 AAC on a Chromecast
+    else if (profile.maxAudioChannels !== undefined && audio.channels > profile.maxAudioChannels) reasons.push("audio_channels");
+    const copyAudio = reasons.length === 0;
 
     // Video: every way the device or the cap can rule out a copy
     const videoReasons = this.videoReasons(probe, profile, maxBitrate, input.serverToneMap ?? false);

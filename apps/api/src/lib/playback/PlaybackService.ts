@@ -91,13 +91,17 @@ export interface RendererTarget {
  * setting, since a receiver can't say. The Default Media Receiver on every
  * Chromecast plays H.264 High up to level 4.1 and AAC, up to 1080p (Google's
  * Cast supported media list). The Chromecast Ultra and the Google TV models
- * add HEVC Main 10, 4K and HDR10, and H.264 up to level 5.1.
+ * add HEVC Main 10, 4K and HDR10, and H.264 up to level 5.1. No Chromecast
+ * plays multichannel AAC (a Chromecast hangs loading it, and Google removed it
+ * from the 2nd generation and Ultra), so audio over two channels is converted
+ * to stereo, as Jellyfin's receiver asks its server to.
  */
 export const CAST_PROFILES: Record<ChromecastProfile, DeviceProfile> = {
-  "1080p": { videoCodecs: ["h264"], audioCodecs: ["aac", "mp3"], maxHeight: 1080, hdr: false, maxH264Level: 41 },
+  "1080p": { videoCodecs: ["h264"], audioCodecs: ["aac", "mp3"], maxAudioChannels: 2, maxHeight: 1080, hdr: false, maxH264Level: 41 },
   "4k-hdr": {
     videoCodecs: ["h264", "hevc"],
     audioCodecs: ["aac", "mp3"],
+    maxAudioChannels: 2,
     maxHeight: 2160,
     hdr: true,
     maxH264Level: 51,

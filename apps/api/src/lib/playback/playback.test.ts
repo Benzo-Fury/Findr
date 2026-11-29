@@ -16,6 +16,7 @@ import { PlaybackDecider, TranscodeRequiredError } from "./PlaybackDecider";
 import HardwareProbe, { TranscodeLadder } from "./HardwareProbe";
 import { PlaybackSession } from "./PlaybackSession";
 import { CAST_PROFILES } from "./PlaybackService";
+import { GoogleCastReceiver } from "./googlecast/GoogleCastReceiver";
 import { SegmentPlan } from "./SegmentPlan";
 import { StreamToken } from "./StreamToken";
 import { WatchHistory } from "./WatchHistory";
@@ -105,6 +106,24 @@ describe("PlaybackDecider", () => {
     expect(at(null).mode).toBe("remux");
   });
 
+  test("converts audio with more channels than the device plays, as 5.1 AAC on a Chromecast", () => {
+    const withChannels = (channels: number, profile: DeviceProfile) => {
+      const probe = probeOf();
+      probe.audio = probe.audio.map((track) => ({ ...track, channels }));
+      return PlaybackDecider.decide({ probe, audioStream: 1, profile, maxBitrate: null, settings });
+    };
+    const receivers = [false, true].map((hevc) => GoogleCastReceiver.profileOf({ hevc, uhd: hevc, hdr: hevc }));
+    for (const profile of [...Object.values(CAST_PROFILES), ...receivers]) {
+      const surround = withChannels(6, profile);
+      expect(surround.mode).toBe("audio");
+      expect(surround.audio).toBe("encode");
+      expect(surround.reasons).toEqual(["audio_channels"]);
+      expect(withChannels(2, profile).mode).toBe("remux");
+    }
+    // A device without a limit copies surround audio as it is
+    expect(withChannels(6, browser).mode).toBe("remux");
+  });
+
   describe("with a measured decoder", () => {
     /** A 1080p SDR screen whose browser decodes 4K HEVC Main 10 with HDR, mapping HDR down itself. */
     const measured: DeviceProfile = {
@@ -162,8 +181,9 @@ describe("PlaybackDecider", () => {
   test("copies 4K HDR HEVC to Chromecasts only when they are said to be the 4K models", () => {
     const file = probeOf({ codec: "hevc", height: 2160, bitDepth: 10, hdr: true, profile: "Main 10", level: 153, transfer: "smpte2084" });
     const castTo = (profile: DeviceProfile) => PlaybackDecider.decide({ probe: file, audioStream: 1, profile, maxBitrate: null, settings });
-    expect(castTo(CAST_PROFILES["1080p"]).reasons).toEqual(["video_codec:hevc", "resolution", "hdr"]);
-    expect(castTo(CAST_PROFILES["4k-hdr"]).mode).toBe("remux");
+    // The file's 5.1 AAC is converted to stereo either way
+    expect(castTo(CAST_PROFILES["1080p"]).reasons).toEqual(["audio_channels", "video_codec:hevc", "resolution", "hdr"]);
+    expect(castTo(CAST_PROFILES["4k-hdr"]).video).toBe("copy");
   });
 
   test("refuses when only a transcode would play and transcoding is off", () => {
