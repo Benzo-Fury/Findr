@@ -361,7 +361,8 @@ describe.skipIf(!hasTools)("download pipeline", () => {
       // Nothing is left to air, and episode 3 failed too long ago to retry unasked
       expect(await follower.check(new Date("2020-02-07T12:00:00Z"))).toEqual([]);
 
-      // A run cut short by an unreachable indexer leaves no episode stuck mid-flight
+      // A run cut short by an unreachable indexer leaves no episode stuck
+      // mid-flight, and the season keeps what it saved rather than failing
       const mocked = globalThis.fetch;
       globalThis.fetch = Object.assign(
         async (input: string | URL | Request) => {
@@ -372,7 +373,7 @@ describe.skipIf(!hasTools)("download pipeline", () => {
       );
       queue.retry(download.id);
       await queue.idle();
-      expect(Download.find(download.id)?.status).toBe("failed");
+      expect(Download.find(download.id)?.status).toBe("partial");
       expect(Episode.forDownload(download.id).map((episode) => [episode.episodeNumber, episode.status])).toEqual([
         [1, "completed"],
         [2, "completed"],

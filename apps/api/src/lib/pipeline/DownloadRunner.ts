@@ -413,8 +413,18 @@ export class DownloadRunner {
     const fatal = error instanceof FatalDownloadError;
     const cause = fatal ? error.cause : error;
     if (cause !== undefined) console.error(`[Download ${this.download.id}] Failed:`, cause);
-    const episodes = this.download.mediaType === "tv" ? this.tally(Episode.forDownload(this.download.id)) : undefined;
-    this.download.finish("failed", fatal ? error.message : UNEXPECTED_FAILURE, episodes);
+    const message = fatal ? error.message : UNEXPECTED_FAILURE;
+    if (this.download.mediaType !== "tv") {
+      this.download.finish("failed", message);
+      return;
+    }
+
+    // A season keeps what it already saved, so a check for new episodes that
+    // meets a broken environment leaves it partial rather than failed
+    const tally = this.tally(Episode.forDownload(this.download.id));
+    const saved = tally.completed.length;
+    if (saved > 0) this.download.finish("partial", `Saved ${saved} episode(s), then stopped: ${message}`, tally);
+    else this.download.finish("failed", message, tally);
   }
 
   /** Episode numbers grouped by outcome, for the download's result. */
