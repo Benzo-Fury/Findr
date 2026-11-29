@@ -163,6 +163,12 @@ export const DeviceProfileSchema = z.object({
   maxHeight: z.number().int().min(144).max(4320),
   /** Whether the screen shows HDR as HDR rather than washed out. */
   hdr: z.boolean(),
+  /**
+   * Most audio channels it plays when the audio is copied; absent for no limit.
+   * Audio with more is converted to stereo AAC, as Chromecasts need: they
+   * don't play multichannel AAC.
+   */
+  maxAudioChannels: z.number().int().min(1).max(8).optional(),
   /** Highest H.264 level it decodes, as ffprobe numbers it (41 for 4.1); absent for no limit. */
   maxH264Level: z.number().int().min(10).max(62).optional(),
   /** Per codec, what the decoder takes; a codec listed without an entry is judged by `maxHeight` and `hdr` alone. */

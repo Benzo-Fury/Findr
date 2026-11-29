@@ -144,6 +144,7 @@ const SEEK_JUMP_SECONDS = 3
 const REASONS: Record<string, string> = {
   bit_depth: "10-bit video",
   h264_level: "H.264 level above what the TV decodes",
+  audio_channels: "surround audio the TV can't play",
   resolution: "resolution above this screen",
   hdr: "HDR this screen can't show",
   bitrate_cap: "the quality limit",

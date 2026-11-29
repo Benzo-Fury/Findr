@@ -161,13 +161,14 @@ export class GoogleCastReceiver {
     return GoogleCastReceiver.profileOf(this.capabilities);
   }
 
-  /** The device profile for a set of capabilities: H.264 always, HEVC, 4K and HDR as given. */
+  /** The device profile for a set of capabilities: H.264 always, HEVC, 4K and HDR as given, and stereo audio (see `CAST_PROFILES`). */
   public static profileOf(capabilities: RendererCapabilities): DeviceProfile {
     const maxHeight = capabilities.uhd ? 2160 : 1080;
-    if (!capabilities.hevc) return { videoCodecs: ["h264"], audioCodecs: ["aac", "mp3"], maxHeight, hdr: false, maxH264Level: capabilities.uhd ? 51 : 41 };
+    if (!capabilities.hevc) return { videoCodecs: ["h264"], audioCodecs: ["aac", "mp3"], maxAudioChannels: 2, maxHeight, hdr: false, maxH264Level: capabilities.uhd ? 51 : 41 };
     return {
       videoCodecs: ["h264", "hevc"],
       audioCodecs: ["aac", "mp3"],
+      maxAudioChannels: 2,
       maxHeight,
       hdr: capabilities.hdr,
       maxH264Level: capabilities.uhd ? 51 : 41,
