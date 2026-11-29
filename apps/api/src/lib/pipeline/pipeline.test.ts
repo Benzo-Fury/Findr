@@ -23,6 +23,7 @@ import { DownloadRunner } from "./DownloadRunner";
 import { ReleaseParser } from "../releases/ReleaseParser";
 import { DiskSpace, type Volume, type VolumeProbe } from "./DiskSpace";
 import { DiskFullError, FatalDownloadError, SuspendedError } from "./errors";
+import SeasonFollower from "./SeasonFollower";
 import VpnGuard from "../vpn/VpnGuard";
 
 const hasTools = Bun.which("ffmpeg") !== null && Bun.which("ffprobe") !== null;
@@ -43,6 +44,7 @@ const TORRENTS: Record<string, Array<[string, number]>> = {
   "show-pack": [["Show.S01/Show.S01E01.mkv", GB], ["Show.S01/Show.S01E02.mkv", GB]],
   "show-e01": [["Show.S01E01.1080p.mkv", GB]],
   "show-e02": [["Show.S01E02.1080p.mkv", GB]],
+  "show-e04": [["Show.S01E04.1080p.mkv", GB]],
 };
 
 /** A Prowlarr release pointing at one of the fake torrents. */
@@ -69,6 +71,7 @@ const SEARCHES: Record<string, unknown[]> = {
   "{TvdbId:555} {Season:1}": [release("Show.S01.1080p.WEB-DL.x265-GRP", "show-pack", 2)],
   "{TvdbId:555} {Season:1} {Episode:1}": [release("Show.S01E01.1080p.WEB-DL.x265-GRP", "show-e01", 1)],
   "{TvdbId:555} {Season:1} {Episode:2}": [release("Show.S01E02.1080p.WEB-DL.x265-GRP", "show-e02", 1)],
+  "{TvdbId:555} {Season:1} {Episode:4}": [release("Show.S01E04.1080p.WEB-DL.x265-GRP", "show-e04", 1)],
 };
 
 /** TMDB responses by path. Episode 3 has aired but no release exists; episode 4 is unaired. */
@@ -321,6 +324,83 @@ describe.skipIf(!hasTools)("download pipeline", () => {
       "Show - S01E01.mkv",
       "Show - S01E02.mkv",
     ]);
+  });
+
+  test("a followed season fetches only the episode that aired since, once it is due", async () => {
+    const download = await runDownload(new FakeDownloader(), 100, "tv", 1);
+    expect(download.toSummary().following).toBe(true);
+    const packAttempts = Attempt.forDownload(download.id).filter((attempt) => attempt.episodeId === null).length;
+
+    // TMDB now dates episode 4 three weeks after episode 3, past the window
+    // in which the failed episode 3 is retried
+    const season = TMDB_PATHS["/3/tv/100/season/1"] as { episodes: Array<{ episode_number: number; air_date: string }> };
+    const listed = season.episodes.find((episode) => episode.episode_number === 4);
+    if (!listed) throw new Error("episode 4 missing from the fixture");
+    listed.air_date = "2020-02-05";
+    try {
+      // Aired today only: not due yet, so nothing runs
+      const follower = SeasonFollower.getInstance();
+      const queue = DownloadQueue.getInstance().useDownloader(new FakeDownloader(), space);
+      expect(await follower.check(new Date("2020-02-05T12:00:00Z"))).toEqual([]);
+
+      // The day after: it may only just have aired where it is made, so still not due
+      expect(await follower.check(new Date("2020-02-06T12:00:00Z"))).toEqual([]);
+
+      // Two days after: the season is retried and episode 4 is fetched alone, without the pack
+      expect(await follower.check(new Date("2020-02-07T12:00:00Z"))).toEqual([download.id]);
+      await queue.idle();
+
+      const followed = Download.find(download.id);
+      expect(followed?.run).toBe(2);
+      expect(followed?.toSummary().result?.episodes).toEqual({ completed: [1, 2, 4], failed: [3], unaired: [] });
+      expect(followed?.toSummary().following).toBe(false);
+      expect(Attempt.forDownload(download.id).filter((attempt) => attempt.episodeId === null)).toHaveLength(packAttempts);
+      expect((await readdir(join(root, "tv", "Show (2020)", "Season 01"))).sort()).toEqual([
+        "Show - S01E01.mkv",
+        "Show - S01E02.mkv",
+        "Show - S01E04.mkv",
+      ]);
+
+      // Nothing is left to air, and episode 3 failed too long ago to retry unasked
+      expect(await follower.check(new Date("2020-02-08T12:00:00Z"))).toEqual([]);
+
+      // A run cut short by an unreachable indexer leaves no episode stuck
+      // mid-flight, and the season keeps what it saved rather than failing
+      const mocked = globalThis.fetch;
+      globalThis.fetch = Object.assign(
+        async (input: string | URL | Request) => {
+          if (new URL(input instanceof Request ? input.url : input).pathname === "/api/v1/search") throw new TypeError("ECONNREFUSED");
+          return mocked(input);
+        },
+        { preconnect: realFetch.preconnect },
+      );
+      queue.retry(download.id);
+      await queue.idle();
+      expect(Download.find(download.id)?.status).toBe("partial");
+      expect(Episode.forDownload(download.id).map((episode) => [episode.episodeNumber, episode.status])).toEqual([
+        [1, "completed"],
+        [2, "completed"],
+        [3, "pending"],
+        [4, "completed"],
+      ]);
+
+      // With every aired episode saved, a check that cannot reach TMDB leaves the season completed
+      Episode.forDownload(download.id).find((episode) => episode.episodeNumber === 3)?.setStatus("completed");
+      globalThis.fetch = Object.assign(
+        async (input: string | URL | Request) => {
+          if (new URL(input instanceof Request ? input.url : input).pathname === "/3/tv/100") throw new TypeError("ECONNREFUSED");
+          return mocked(input);
+        },
+        { preconnect: realFetch.preconnect },
+      );
+      queue.retry(download.id);
+      await queue.idle();
+      const unchecked = Download.find(download.id);
+      expect(unchecked?.status).toBe("completed");
+      expect(unchecked?.toSummary().statusMessage).toStartWith("Saved all 4 aired episode(s); could not check for new ones:");
+    } finally {
+      listed.air_date = "2999-01-01";
+    }
   });
 
   test("an unavailable client fails the download without blaming any release", async () => {

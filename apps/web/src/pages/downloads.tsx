@@ -4,7 +4,7 @@ import { AnimatePresence, motion } from "motion/react"
 import { CaretRightIcon, ClockIcon, CompassIcon, DownloadSimpleIcon, ProhibitIcon } from "@phosphor-icons/react"
 import type { DownloadStatus, DownloadSummary } from "@findr/types/downloads"
 import { cancelDownload, fetchDownloads } from "@/lib/api"
-import { ATTEMPT_PHASE, DOWNLOAD_STATUS } from "@/lib/download-status"
+import { AIRING, ATTEMPT_PHASE, DOWNLOAD_STATUS, waitingToAir } from "@/lib/download-status"
 import { dayGroup, episodeCode, formatPercent, formatRelativeTime, plural } from "@/lib/format"
 import { useInfiniteScroll } from "@/lib/hooks"
 import { useLibrary } from "@/lib/library"
@@ -395,8 +395,10 @@ interface HistoryRowProps {
 }
 
 function HistoryRow({ download, card, words, order, onOpen }: HistoryRowProps) {
-  const status = DOWNLOAD_STATUS[download.status]
-  const problem = download.status === "failed" || download.status === "partial"
+  // A followed season with nothing aired yet is waiting, not failed
+  const waiting = waitingToAir(download)
+  const status = waiting ? AIRING : DOWNLOAD_STATUS[download.status]
+  const problem = !waiting && (download.status === "failed" || download.status === "partial")
 
   return (
     <motion.li initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3, ease: EASE_OUT, delay: staggerDelay(order) }}>

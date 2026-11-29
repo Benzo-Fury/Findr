@@ -62,7 +62,7 @@ export const SECTIONS: readonly SectionDef[] = [
   { id: "naming", title: "Naming", description: "Tokens: {title}, {year}, {season}, {episode}. Files always end in .mkv.", icon: TextAaIcon, keywords: "template rename filename" },
   { id: "preferences", title: "Release preferences", description: "Which releases are allowed at all, and which resolutions come first.", icon: SlidersHorizontalIcon, keywords: "quality filter blacklist" },
   { id: "scoring", title: "Scoring weights", description: "How much each quality signal counts when ranking releases that passed the filters. Each weight is the most that signal can add.", icon: RankingIcon, keywords: "rank score weight priority" },
-  { id: "queue", title: "Queue", description: "How many downloads run at once, and how many releases each tries before giving up.", icon: QueueIcon, keywords: "concurrency parallel retries" },
+  { id: "queue", title: "Queue", description: "How many downloads run at once, how many releases each tries before giving up, and whether airing seasons keep going.", icon: QueueIcon, keywords: "concurrency parallel retries airing" },
   { id: "watchdog", title: "Download watchdog", description: "Abandon a release for the next one when it is not going to finish.", icon: TimerIcon, keywords: "timeout stall slow speed stuck hang frozen" },
   { id: "llmFilter", title: "Wrong-title filter", description: "Uses Claude to drop releases that are clearly for a different title before anything downloads. Falls back to no filtering on any error.", icon: RobotIcon, keywords: "ai claude llm anthropic model" },
   { id: "torrent", title: "Torrent client", description: "The built-in BitTorrent client. Forward the port on your router for better speeds.", icon: GaugeIcon, keywords: "bittorrent port network dht peers" },
@@ -122,6 +122,7 @@ export const FIELDS: readonly FieldDef[] = [
   // Queue
   field({ section: "queue", key: "maxConcurrent", label: "Downloads at once", keywords: "parallel concurrent", control: { kind: "number", min: 1, max: 10, step: 1 } }),
   field({ section: "queue", key: "maxAttempts", label: "Attempts before giving up", help: "Per movie, season pack or episode.", keywords: "retries", control: { kind: "number", min: 1, max: 25, step: 1 } }),
+  field({ section: "queue", key: "followAiring", label: "Fetch new episodes as they air", help: "Seasons requested while still airing get each new episode two days after it airs. Checked every 6 hours.", keywords: "airing weekly follow monitor new episodes", control: { kind: "toggle" } }),
 
   // Watchdog
   field({ section: "watchdog", key: "metadataTimeoutMinutes", label: "File list timeout", help: "How long a release may take to show its files.", keywords: "metadata magnet", control: { kind: "number", min: 1, step: 1, unit: "min" } }),

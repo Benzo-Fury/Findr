@@ -20,6 +20,7 @@ import { Attempt } from "./Attempt";
 import { Candidate } from "./Candidate";
 import { Episode } from "./Episode";
 import { Model } from "./Model";
+import { SettingsStore } from "./SettingsStore";
 import type { Title } from "./Title";
 
 // ---------- Rows ---------- //
@@ -63,6 +64,18 @@ const SELECT_DOWNLOAD = `
 
 /** Terminal statuses as a SQL list literal, for `IN (...)` filters. */
 const TERMINAL_SQL = TERMINAL_DOWNLOAD_STATUSES.map((status) => `'${status}'`).join(", ");
+
+/** Finished statuses a followed season can have. A cancelled one was stopped on purpose, so it stays stopped. */
+const FOLLOWED_SQL = "'completed', 'partial', 'failed'";
+
+/**
+ * Holds for `d` when no later download of the same title and season exists, so a season re-requested by hand is followed once.
+ * Downloads created in the same millisecond are ordered by insertion (`rowid`), as their ids are random.
+ */
+const LATEST_OF_SEASON = `NOT EXISTS (
+  SELECT 1 FROM downloads later
+  WHERE later.title_id = d.title_id AND later.season IS d.season
+    AND (later.created_at > d.created_at OR (later.created_at = d.created_at AND later.rowid > d.rowid)))`;
 
 // ---------- Model ---------- //
 
@@ -165,6 +178,28 @@ export class Download extends Model {
       .all()
       .map((row) => new Download(row))
       .filter((download) => download.savedFiles.length > 0);
+  }
+
+  /**
+   * The season downloads a follower should check for newly aired episodes:
+   * the latest download of each season, finished on its own (not cancelled),
+   * that still has episodes waiting to air, or failed or never tried and last
+   * touched since `retriedSince` (older ones are left for a manual retry).
+   * Oldest first.
+   */
+  public static following(retriedSince: Date): Download[] {
+    return this.db
+      .query<DownloadRow, { since: number }>(
+        `${SELECT_DOWNLOAD}
+         WHERE t.media_type = 'tv' AND d.status IN (${FOLLOWED_SQL})
+           AND ${LATEST_OF_SEASON}
+           AND EXISTS (
+             SELECT 1 FROM episodes e WHERE e.download_id = d.id
+               AND (e.status = 'unaired' OR (e.status IN ('failed', 'pending') AND e.updated_at >= $since)))
+         ORDER BY d.created_at`,
+      )
+      .all({ since: retriedSince.getTime() })
+      .map((row) => new Download(row));
   }
 
   /** A page of downloads, most recently updated first. */
@@ -276,6 +311,7 @@ export class Download extends Model {
   // ---------- Serialisation ---------- //
 
   public toSummary(): DownloadSummary {
+    const following = this.isFollowing();
     return {
       id: this.id,
       titleId: this.titleId,
@@ -291,7 +327,37 @@ export class Download extends Model {
       updatedAt: this.updatedAtValue,
       activeAttempt: this.activeAttempt(),
       missingFiles: this.missingFiles(),
+      following,
+      waitingToAir: following && this.statusValue === "failed" && this.nothingAired(),
     };
+  }
+
+  /** Whether every episode of this season is still to air, so no run has had anything to fetch. */
+  private nothingAired(): boolean {
+    const row = Download.db
+      .query<{ aired: number }, { id: string }>(
+        "SELECT COUNT(*) AS aired FROM episodes WHERE download_id = $id AND status != 'unaired'",
+      )
+      .get({ id: this.id });
+    return (row?.aired ?? 0) === 0;
+  }
+
+  /**
+   * Whether the season follower will fetch this season's episodes still to
+   * air: following is on, the season finished on its own with episodes still
+   * to air, and no later download of the season has replaced it.
+   */
+  private isFollowing(): boolean {
+    if (this.mediaType !== "tv" || !["completed", "partial", "failed"].includes(this.statusValue)) return false;
+    if (!this.resultValue?.episodes?.unaired.length) return false;
+    if (!SettingsStore.section("queue").followAiring) return false;
+
+    const row = Download.db
+      .query<{ latest: number }, { id: string }>(
+        `SELECT 1 AS latest FROM downloads d WHERE d.id = $id AND ${LATEST_OF_SEASON}`,
+      )
+      .get({ id: this.id });
+    return row !== null;
   }
 
   /** How many saved files are gone from disk; only finished downloads are checked, as running ones are still writing theirs. */

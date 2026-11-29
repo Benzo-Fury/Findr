@@ -126,7 +126,8 @@ export class DownloadRunner {
     const episodes = await this.planEpisodes(season);
     const aired = episodes.filter((episode) => episode.status !== "unaired");
     if (aired.length === 0) {
-      this.download.finish("failed", `No episodes of season ${season} have aired yet`, this.tally(episodes));
+      const later = SettingsStore.section("queue").followAiring ? ". Findr will fetch each one as it airs" : "";
+      this.download.finish("failed", `No episodes of season ${season} have aired yet${later}`, this.tally(episodes));
       return;
     }
     const airedNumbers = aired.map((episode) => episode.episodeNumber);
@@ -177,10 +178,11 @@ export class DownloadRunner {
     // Summarise by how many aired episodes made it
     const tally = this.tally(episodes);
     const saved = tally.completed.length;
+    const toAir = tally.unaired.length > 0 ? `; ${tally.unaired.length} still to air` : "";
     if (saved === aired.length) {
-      this.download.finish("completed", `Saved all ${saved} aired episode(s)`, tally);
+      this.download.finish("completed", `Saved all ${saved} aired episode(s)${toAir}`, tally);
     } else if (saved > 0) {
-      this.download.finish("partial", `Saved ${saved} of ${aired.length} aired episodes`, tally);
+      this.download.finish("partial", `Saved ${saved} of ${aired.length} aired episodes${toAir}`, tally);
     } else {
       this.download.finish("failed", packNote ?? "No episode could be downloaded", tally);
     }
@@ -402,12 +404,35 @@ export class DownloadRunner {
     }
 
     // Environment problems fail the download with their explanation; bugs with a
-    // plain one. The technical cause goes to the log, never to the user
+    // plain one. The technical cause goes to the log, never to the user.
+    // Episodes caught mid-flight were never really tried, so they go back to
+    // pending for the next run (or the season follower) to pick up
+    for (const episode of Episode.forDownload(this.download.id)) {
+      if (episode.status === "searching" || episode.status === "downloading") episode.setStatus("pending");
+    }
     const fatal = error instanceof FatalDownloadError;
     const cause = fatal ? error.cause : error;
     if (cause !== undefined) console.error(`[Download ${this.download.id}] Failed:`, cause);
-    const episodes = this.download.mediaType === "tv" ? this.tally(Episode.forDownload(this.download.id)) : undefined;
-    this.download.finish("failed", fatal ? error.message : UNEXPECTED_FAILURE, episodes);
+    const message = fatal ? error.message : UNEXPECTED_FAILURE;
+    if (this.download.mediaType !== "tv") {
+      this.download.finish("failed", message);
+      return;
+    }
+
+    // A season keeps what it already saved, so a check for new episodes that
+    // meets a broken environment leaves it partial rather than failed, or
+    // completed when every episode that has aired is still saved
+    const episodes = Episode.forDownload(this.download.id);
+    const tally = this.tally(episodes);
+    const saved = tally.completed.length;
+    const allSaved = episodes.every((episode) => episode.status === "completed" || episode.status === "unaired");
+    if (saved > 0 && allSaved) {
+      this.download.finish("completed", `Saved all ${saved} aired episode(s); could not check for new ones: ${message}`, tally);
+    } else if (saved > 0) {
+      this.download.finish("partial", `Saved ${saved} episode(s), then stopped: ${message}`, tally);
+    } else {
+      this.download.finish("failed", message, tally);
+    }
   }
 
   /** Episode numbers grouped by outcome, for the download's result. */

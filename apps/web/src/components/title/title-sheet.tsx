@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from "motion/react"
 import {
   ArrowRightIcon,
   ArrowsClockwiseIcon,
+  CalendarDotsIcon,
   DotsThreeIcon,
   DownloadSimpleIcon,
   FileXIcon,
@@ -14,7 +15,7 @@ import {
 } from "@phosphor-icons/react"
 import type { DownloadDetail, DownloadSummary } from "@findr/types/downloads"
 import { createDownload, deleteTitle, fetchDownload, fetchTMDBDetails, retryDownload } from "@/lib/api"
-import { ATTEMPT_PHASE, DOWNLOAD_STATUS, downloadStatus, filesMissing, isActive } from "@/lib/download-status"
+import { ATTEMPT_PHASE, DOWNLOAD_STATUS, downloadStatus, episodesToAir, filesMissing, isActive, waitingToAir } from "@/lib/download-status"
 import { episodeCode, formatPercent, formatRuntime } from "@/lib/format"
 import { useLibrary, type LibraryEntry } from "@/lib/library"
 import { EASE_OUT, FADE, SPRING_SNAP, staggerDelay } from "@/lib/motion"
@@ -337,9 +338,13 @@ function ActionPanel({ titleRef, title, details, current, season, onSeason, entr
   const isShow = titleRef.mediaType === "tv"
   const running = current ? isActive(current.status) : false
   const completed = current?.status === "completed"
+  // Requested before anything aired: nothing failed, there is just nothing out yet
+  const waiting = current ? waitingToAir(current) : false
   // Files deleted or moved by hand since they were saved
   const gone = current ? filesMissing(current) : false
   const someGone = current !== undefined && current.missingFiles > 0 && !gone
+  // Episodes of a saved season that have not aired yet
+  const toAir = isShow && current && !running && (completed || waiting || current.status === "partial") ? episodesToAir(current) : 0
 
   // Whether Play shows for this movie or season, which then needs nothing beneath it
   const playable =
@@ -371,6 +376,7 @@ function ActionPanel({ titleRef, title, details, current, season, onSeason, entr
       "Download queued",
     )
   const retry = () => current && act(() => retryDownload(current.id), "Retrying")
+  const checkForEpisodes = () => current && act(() => retryDownload(current.id), "Checking for new episodes")
 
   return (
     <section aria-label="Get this title" className="mt-6 rounded-panel bg-paper p-4 shadow-ring md:p-5">
@@ -398,7 +404,7 @@ function ActionPanel({ titleRef, title, details, current, season, onSeason, entr
                     {isShow ? `Download season ${season}` : "Download"}
                   </Button>
                 )}
-                {current && current.status !== "completed" && (
+                {current && current.status !== "completed" && !waiting && (
                   <Button variant="signal" size="lg" icon={ArrowsClockwiseIcon} loading={working} onClick={retry}>
                     Retry
                   </Button>
@@ -409,6 +415,7 @@ function ActionPanel({ titleRef, title, details, current, season, onSeason, entr
                   </Button>
                 )}
                 {completed && !gone && <p className="text-[0.9375rem] text-ink-2">In your library.</p>}
+                {waiting && <p className="text-[0.9375rem] text-ink-2">Waiting for the first episode.</p>}
                 {current && (
                   <Button variant="ghost" iconEnd={ArrowRightIcon} onClick={() => onViewProgress(current.id)}>
                     Details
@@ -416,7 +423,7 @@ function ActionPanel({ titleRef, title, details, current, season, onSeason, entr
                 )}
               </div>
             )}
-            {current && !running && current.statusMessage && current.status !== "completed" && !gone && (
+            {current && !running && current.statusMessage && current.status !== "completed" && !waiting && !gone && (
               <p className="mt-3 text-[0.875rem] leading-relaxed text-ink-2">{current.statusMessage}</p>
             )}
             {gone && !running && (
@@ -428,6 +435,10 @@ function ActionPanel({ titleRef, title, details, current, season, onSeason, entr
             )}
           </motion.div>
         </AnimatePresence>
+      )}
+
+      {toAir > 0 && current && (
+        <AiringNote toAir={toAir} following={current.following} checking={working} onCheck={completed || waiting ? checkForEpisodes : undefined} />
       )}
 
       {someGone && playable && current && (
@@ -450,6 +461,34 @@ function ActionPanel({ titleRef, title, details, current, season, onSeason, entr
         </p>
       )}
     </section>
+  )
+}
+
+interface AiringNoteProps {
+  toAir: number
+  following: boolean
+  checking: boolean
+  /** Fetches whatever has aired since, when nothing else on the panel does. */
+  onCheck?: () => void
+}
+
+/** What is still to come for a season that is airing, and whether Findr fetches it unasked. */
+function AiringNote({ toAir, following, checking, onCheck }: AiringNoteProps) {
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+      <p className="flex min-w-0 flex-1 basis-60 items-start gap-2 text-[0.875rem] leading-relaxed text-ink-2">
+        <CalendarDotsIcon aria-hidden weight="bold" className="mt-0.5 size-4 shrink-0 text-ink-3" />
+        <span>
+          <span className="font-semibold text-ink">{toAir === 1 ? "1 episode" : `${toAir} episodes`} still to air.</span>{" "}
+          {following ? "Findr fetches each one two days after it airs." : "Check back once they have aired."}
+        </span>
+      </p>
+      {onCheck && (
+        <Button variant="ghost" size="sm" icon={ArrowsClockwiseIcon} loading={checking} onClick={onCheck} className="shrink-0">
+          Check for new episodes
+        </Button>
+      )}
+    </div>
   )
 }
 

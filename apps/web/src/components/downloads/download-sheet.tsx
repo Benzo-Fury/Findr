@@ -1,9 +1,9 @@
 import * as React from "react"
 import { AnimatePresence, motion } from "motion/react"
-import { ArrowRightIcon, ArrowsClockwiseIcon, ProhibitIcon, TrashIcon } from "@phosphor-icons/react"
+import { ArrowRightIcon, ArrowsClockwiseIcon, CalendarDotsIcon, ProhibitIcon, TrashIcon } from "@phosphor-icons/react"
 import type { AttemptRecord, CandidateRecord, DownloadDetail, EpisodeRecord } from "@findr/types/downloads"
 import { cancelDownload, deleteDownload, fetchDownload, retryDownload } from "@/lib/api"
-import { ATTEMPT_OUTCOME, ATTEMPT_PHASE, DOWNLOAD_STATUS, EPISODE_STATUS, TONE_FILL, isActive } from "@/lib/download-status"
+import { AIRING, ATTEMPT_OUTCOME, ATTEMPT_PHASE, DOWNLOAD_STATUS, EPISODE_STATUS, TONE_FILL, isActive, waitingToAir } from "@/lib/download-status"
 import { episodeCode, formatPercent, formatRelativeTime } from "@/lib/format"
 import { usePolling } from "@/lib/hooks"
 import { useLibrary } from "@/lib/library"
@@ -74,6 +74,8 @@ function Body({ downloadId, onClose, onOpenTitle }: BodyProps) {
 
   React.useEffect(load, [load])
   const running = detail ? isActive(detail.status) : false
+  // Only the season Findr follows offers a check; an older download of it would save into the same folder
+  const checkable = detail ? detail.following && (detail.status === "completed" || waitingToAir(detail)) : false
   usePolling(load, running, POLL_MS)
 
   const key = detail ? cardKey(detail.mediaType, detail.tmdbId) : ""
@@ -119,7 +121,7 @@ function Body({ downloadId, onClose, onOpenTitle }: BodyProps) {
       <div className="flex items-start gap-4">
         <Poster path={card?.posterPath} title={title} size="poster" className="w-20 shrink-0 shadow-lift md:w-24" />
         <div className="min-w-0 flex-1 pt-1">
-          <StatusLabel status={DOWNLOAD_STATUS[detail.status]} variant="filled" />
+          <StatusLabel status={waitingToAir(detail) ? AIRING : DOWNLOAD_STATUS[detail.status]} variant="filled" />
           <h2 className="display mt-2.5 text-[2rem] text-ink [overflow-wrap:anywhere] md:text-[2.5rem]">{title}</h2>
           <p className="mt-1.5 text-[0.8125rem] text-ink-2">
             {detail.season !== null && <span className="font-semibold text-ink">Season {detail.season}. </span>}
@@ -158,6 +160,12 @@ function Body({ downloadId, onClose, onOpenTitle }: BodyProps) {
       </AnimatePresence>
 
       {detail.statusMessage && !running && <p className="mt-5 text-[0.9375rem] leading-relaxed text-ink-2">{detail.statusMessage}</p>}
+      {detail.following && !running && (
+        <p className="mt-1.5 flex items-center gap-2 text-[0.875rem] text-ink-2">
+          <CalendarDotsIcon aria-hidden weight="bold" className="size-4 shrink-0 text-ink-3" />
+          Findr fetches each episode still to air two days after it airs.
+        </p>
+      )}
 
       {/* Actions */}
       <div className="mt-5 flex flex-wrap items-center gap-2">
@@ -166,7 +174,12 @@ function Body({ downloadId, onClose, onOpenTitle }: BodyProps) {
             Cancel
           </Button>
         )}
-        {!running && detail.status !== "completed" && (
+        {!running && checkable && (
+          <Button variant="outline" icon={ArrowsClockwiseIcon} loading={busy === "retry" && !tryingId} disabled={busy !== null} onClick={() => run("retry", () => retryDownload(downloadId), "Checking for new episodes")}>
+            Check for new episodes
+          </Button>
+        )}
+        {!running && detail.status !== "completed" && !checkable && (
           <Button variant="signal" icon={ArrowsClockwiseIcon} loading={busy === "retry" && !tryingId} disabled={busy !== null} onClick={() => run("retry", () => retryDownload(downloadId), "Retrying")}>
             Retry
           </Button>

@@ -95,6 +95,17 @@ export interface DownloadSummary {
   activeAttempt: ActiveAttempt | null;
   /** How many of the files a finished download saved are no longer on disk, as when deleted or moved by hand. */
   missingFiles: number;
+  /**
+   * Whether Findr will fetch this season's episodes still to air as each one
+   * airs. Only ever true for the latest finished download of a season.
+   */
+  following: boolean;
+  /**
+   * Whether this followed season was requested before any episode aired, so
+   * it ended failed only because there was nothing to fetch yet. True only
+   * while every one of its episodes is still to air.
+   */
+  waitingToAir: boolean;
 }
 
 export interface EpisodeRecord {
