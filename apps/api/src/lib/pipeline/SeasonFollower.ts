@@ -105,6 +105,9 @@ export default class SeasonFollower extends SelfManagedSingleton {
         const due = SeasonFollower.dueEpisodes(Episode.forDownload(download.id), listed, now);
         if (due.length === 0) continue;
 
+        // The season was requested again while TMDB answered, so that download fetches it
+        if (Download.findUnfinished(download.titleId, download.season)) continue;
+
         // Retrying fetches only what is missing; saved episodes are skipped
         DownloadQueue.getInstance().retry(download.id);
         retried.push(download.id);
