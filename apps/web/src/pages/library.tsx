@@ -12,7 +12,7 @@ import {
   SortAscendingIcon,
   SquaresFourIcon,
 } from "@phosphor-icons/react"
-import { DOWNLOAD_STATUS, downloadStatus, filesMissing, isActive } from "@/lib/download-status"
+import { DOWNLOAD_STATUS, downloadStatus, filesMissing, isActive, waitingToAir } from "@/lib/download-status"
 import { formatPercent, formatRelativeTime, plural } from "@/lib/format"
 import { useLibrary, type LibraryEntry } from "@/lib/library"
 import { EASE_OUT, FADE, staggerDelay } from "@/lib/motion"
@@ -87,6 +87,8 @@ function statusGroup(entry: LibraryEntry): Exclude<StatusFilter, "all"> | null {
   if (downloads.some((download) => isActive(download.status))) return "active"
   const latest = entry.latest?.status
   if (entry.latest && filesMissing(entry.latest)) return "attention"
+  // Waiting for its first episode: nothing to watch yet, and nothing wrong
+  if (entry.latest && waitingToAir(entry.latest)) return null
   if (latest === "completed") return "ready"
   if (latest === "failed" || latest === "partial") return "attention"
   return null

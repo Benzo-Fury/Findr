@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from "motion/react"
 import { ArrowRightIcon, ArrowsClockwiseIcon, CalendarDotsIcon, ProhibitIcon, TrashIcon } from "@phosphor-icons/react"
 import type { AttemptRecord, CandidateRecord, DownloadDetail, EpisodeRecord } from "@findr/types/downloads"
 import { cancelDownload, deleteDownload, fetchDownload, retryDownload } from "@/lib/api"
-import { ATTEMPT_OUTCOME, ATTEMPT_PHASE, DOWNLOAD_STATUS, EPISODE_STATUS, TONE_FILL, isActive, waitingToAir } from "@/lib/download-status"
+import { AIRING, ATTEMPT_OUTCOME, ATTEMPT_PHASE, DOWNLOAD_STATUS, EPISODE_STATUS, TONE_FILL, isActive, waitingToAir } from "@/lib/download-status"
 import { episodeCode, formatPercent, formatRelativeTime } from "@/lib/format"
 import { usePolling } from "@/lib/hooks"
 import { useLibrary } from "@/lib/library"
@@ -121,7 +121,7 @@ function Body({ downloadId, onClose, onOpenTitle }: BodyProps) {
       <div className="flex items-start gap-4">
         <Poster path={card?.posterPath} title={title} size="poster" className="w-20 shrink-0 shadow-lift md:w-24" />
         <div className="min-w-0 flex-1 pt-1">
-          <StatusLabel status={DOWNLOAD_STATUS[detail.status]} variant="filled" />
+          <StatusLabel status={waitingToAir(detail) ? AIRING : DOWNLOAD_STATUS[detail.status]} variant="filled" />
           <h2 className="display mt-2.5 text-[2rem] text-ink [overflow-wrap:anywhere] md:text-[2.5rem]">{title}</h2>
           <p className="mt-1.5 text-[0.8125rem] text-ink-2">
             {detail.season !== null && <span className="font-semibold text-ink">Season {detail.season}. </span>}
